@@ -97,7 +97,7 @@ def test_truenas_ws_auth_and_drive_max_nvme_separation():
         "method": "disk.temperatures",
         "params": [[]],
     }
-    assert socket.closed is True
+    assert socket.closed is False  # one authenticated connection, reused by the next poll
 
 
 def test_truenas_login_ex_accepts_explicit_success_response():
