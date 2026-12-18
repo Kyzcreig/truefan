@@ -50,8 +50,18 @@ Two non-secret environment settings on `truefan-core`, read at start-up (change 
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `TRUEFAN_ALLOWED_SOURCES` | empty (any address) | Comma/space-separated client networks in canonical CIDR form, e.g. `10.37.10.0/24`. Every request (pages, `/status`, writes) from a TCP peer outside them gets `403 source_not_allowed`. Loopback is always admitted for the container healthcheck. `X-Forwarded-For` is never read. A malformed entry stops the core at start-up. |
-| `TRUEFAN_UI_WRITE_TOKEN_REQUIRED` | `true` | `false` lets `POST /api/control`, `/api/profile/<p>` and the compatibility write routes run without the UI token. Honoured only while `TRUEFAN_ALLOWED_SOURCES` is set; with no allowlist the token stays required. Any value other than true/false stops the core at start-up. |
+| `TRUEFAN_ALLOWED_SOURCES` | empty (any address) | Comma/space-separated client networks in canonical CIDR form, e.g. `10.37.10.0/24`. Every request (pages, `/status`, writes) from a TCP peer outside them gets `403 source_not_allowed`. Loopback is always admitted for the container healthcheck. `X-Forwarded-For` is never read. A malformed entry, or a non-blank value that lists no network (`","`), stops the core at start-up. |
+| `TRUEFAN_UI_WRITE_TOKEN_REQUIRED` | `true` | `false` lets `POST /api/control`, `/api/profile/<p>` and the compatibility write routes run without the UI token. Honoured only while `TRUEFAN_ALLOWED_SOURCES` is set; with no allowlist the token stays required. With `false`, every allowlist entry must be `/8` or narrower (IPv4) or `/16` or narrower (IPv6); a broader entry such as `0.0.0.0/0` or `::/0` stops the core at start-up. Any value other than true/false stops the core at start-up. |
+
+With the token off, a write must also look like it came from the dashboard itself, because any page open in a browser on an allowed address could otherwise post to it:
+
+- `Sec-Fetch-Site: cross-site` → `403 cross_site_request` (`same-origin`, `same-site` and `none` pass);
+- an `Origin` header that is not this request's own `scheme://host` → `403 cross_origin_request` (the scheme may be the one the TLS front door reports in its forwarded-protocol header; the host is never taken from a header other than `Host`);
+- a `Content-Type` other than `application/json` → `415 unsupported_media_type`, on every write route, the body-less profile routes included.
+
+A script with neither `Origin` nor `Sec-Fetch-Site` (curl, the Studio watchdog) passes on the source allowlist alone, so send `-H 'Content-Type: application/json'`. With the token on none of this is checked: a cross-site page cannot attach the bearer token.
+
+Every response carries the CSP directive `frame-ancestors 'self'` and `X-Frame-Options: SAMEORIGIN`, so no other site can frame the dashboard and trick a click. Nothing embeds the dashboard in a frame today; the setting is fixed.
 
 `/status` reports the effective values under `access` (`write_token_required`, `source_allowlist`); the dashboard hides the token field when the token is not required. The core-to-agent token, the 22–100% bounds, override TTL expiry and the safety locks are unchanged by either setting.
 

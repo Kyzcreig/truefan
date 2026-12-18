@@ -176,6 +176,13 @@ def _require_write_access():
     if not ACCESS_POLICY.write_token_required:
         # Token requirement switched off by TRUEFAN_UI_WRITE_TOKEN_REQUIRED=false; the source allowlist in
         # _enforce_source_allowlist already admitted this peer (the policy never drops the token without one).
+        # A browser on an allowed address can still be driven by another site's page, so the write must look
+        # same-origin (Origin / Sec-Fetch-Site) and carry a JSON body (forces a CORS preflight cross-origin).
+        refusal = ACCESS_POLICY.cross_site_write_refusal(request.headers, request.scheme, request.host)
+        if refusal is not None:
+            status_code, code, message = refusal
+            LOGGER.warning("refused token-free write from %s: %s", request.remote_addr, code)
+            return False, code, message, status_code
         return True, "", "", 200
     header = request.headers.get("Authorization", "")
     if not header.startswith("Bearer "):
@@ -270,6 +277,15 @@ def _enforce_source_allowlist():
         return None
     LOGGER.warning("refused request from %s: not in the source allowlist", request.remote_addr)
     return _api_result(False, _error("source_not_allowed", "This address may not use TrueFan"), None, 403)
+
+
+@app.after_request
+def _forbid_framing(response):
+    # No other origin may frame the dashboard (click-jacking a token-free Emergency button). Nothing of the owner's
+    # embeds this page today, so the allowed ancestor is fixed to the page's own origin.
+    response.headers.setdefault("Content-Security-Policy", "frame-ancestors 'self'")
+    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    return response
 
 
 @app.route("/")
