@@ -53,6 +53,9 @@
 
   let serverAllowsControl = false;
   let actionInFlight = false;
+  // Server says whether writes need the UI token (TRUEFAN_UI_WRITE_TOKEN_REQUIRED). Unknown = required.
+  let writeTokenRequired = true;
+  const authRow = elements.token ? elements.token.closest(".auth-row") : null;
 
   function text(element, value) {
     if (element) element.textContent = String(value);
@@ -213,6 +216,10 @@
     if (!fanEntries.length) empty(elements.fanGrid, "No fan RPM readings available.");
     text(elements.fanCount, `${fanEntries.length} fan${fanEntries.length === 1 ? "" : "s"}`);
 
+    const access = data.access && typeof data.access === "object" ? data.access : {};
+    writeTokenRequired = access.write_token_required !== false;
+    if (authRow) authRow.hidden = !writeTokenRequired;
+
     const locked = safety.controls_locked === true;
     updateControlAvailability(data.pwm_control_enabled === true && !locked, locked ? (safety.reason || "") : "Agent offline", state);
   }
@@ -227,14 +234,15 @@
   }
 
   async function post(path, body) {
-    const writeToken = token();
-    if (!writeToken) throw new Error("Enter the UI write token for this tab first.");
+    const headers = { "Content-Type": "application/json" };
+    if (writeTokenRequired) {
+      const writeToken = token();
+      if (!writeToken) throw new Error("Enter the UI write token for this tab first.");
+      headers["Authorization"] = `Bearer ${writeToken}`;
+    }
     const response = await fetch(path, {
       method: "POST",
-      headers: {
-        "Authorization": `Bearer ${writeToken}`,
-        "Content-Type": "application/json",
-      },
+      headers,
       body: JSON.stringify(body),
     });
     const payload = await response.json().catch(() => ({}));

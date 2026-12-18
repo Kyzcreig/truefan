@@ -17,6 +17,11 @@ services:
       CONTROL_AGENT_URL: http://truefan-control:5088
       CONTROL_AGENT_TOKEN_FILE: /run/secrets/agent_token
       TRUEFAN_UI_WRITE_TOKEN_FILE: /run/secrets/ui_write_token
+      # Client networks allowed to reach the dashboard at all (view and control); empty = any address.
+      TRUEFAN_ALLOWED_SOURCES: "${TRUEFAN_ALLOWED_SOURCES:-}"
+      # false = browser writes need no UI token, honoured only when TRUEFAN_ALLOWED_SOURCES is set; then every
+      # allowlist entry must be /8 or narrower (IPv6 /16) and writes must be same-origin JSON (see README).
+      TRUEFAN_UI_WRITE_TOKEN_REQUIRED: "${TRUEFAN_UI_WRITE_TOKEN_REQUIRED:-true}"
     secrets:
       - agent_token
       - ui_write_token

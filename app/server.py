@@ -8,6 +8,7 @@ from pathlib import Path
 from flask import Flask, jsonify, render_template, request
 from werkzeug.exceptions import HTTPException
 
+from access_policy import AccessPolicy
 from control import load_profile as control_load_profile
 from control_client import get_status as get_agent_status
 from control_client import request_control as agent_request_control
@@ -18,6 +19,13 @@ from temperature_sources import get_temperature_sources
 
 app = Flask(__name__, static_folder="static", template_folder="templates")
 LOGGER = logging.getLogger(__name__)
+# Read once at start-up; a malformed setting raises here and gunicorn does not boot (see access_policy.py).
+ACCESS_POLICY = AccessPolicy.from_env()
+LOGGER.warning(
+    "access policy: write_token_required=%s source_allowlist=%s",
+    ACCESS_POLICY.write_token_required,
+    [str(network) for network in ACCESS_POLICY.allowed_sources] or "any",
+)
 
 DEFAULT_SENSORS = [
     {"name": "cpu", "value": 0.0},
@@ -75,6 +83,7 @@ def _default_status():
             "max_ttl_seconds": 900,
         },
         "system": system,
+        "access": ACCESS_POLICY.describe(),
     }
 
 
@@ -164,6 +173,17 @@ def _read_secret_file(variable: str):
 
 
 def _require_write_access():
+    if not ACCESS_POLICY.write_token_required:
+        # Token requirement switched off by TRUEFAN_UI_WRITE_TOKEN_REQUIRED=false; the source allowlist in
+        # _enforce_source_allowlist already admitted this peer (the policy never drops the token without one).
+        # A browser on an allowed address can still be driven by another site's page, so the write must look
+        # same-origin (Origin / Sec-Fetch-Site) and carry a JSON body (forces a CORS preflight cross-origin).
+        refusal = ACCESS_POLICY.cross_site_write_refusal(request.headers, request.scheme, request.host)
+        if refusal is not None:
+            status_code, code, message = refusal
+            LOGGER.warning("refused token-free write from %s: %s", request.remote_addr, code)
+            return False, code, message, status_code
+        return True, "", "", 200
     header = request.headers.get("Authorization", "")
     if not header.startswith("Bearer "):
         return False, "missing_token", "Missing Bearer token", 401
@@ -249,6 +269,23 @@ def get_cpu_load():
         return f"{load1:.2f} / {load5:.2f} / {load15:.2f}"
     except Exception:
         return DEFAULT_SYSTEM["load"]
+
+
+@app.before_request
+def _enforce_source_allowlist():
+    if ACCESS_POLICY.source_allowed(request.remote_addr):
+        return None
+    LOGGER.warning("refused request from %s: not in the source allowlist", request.remote_addr)
+    return _api_result(False, _error("source_not_allowed", "This address may not use TrueFan"), None, 403)
+
+
+@app.after_request
+def _forbid_framing(response):
+    # No other origin may frame the dashboard (click-jacking a token-free Emergency button). Nothing of the owner's
+    # embeds this page today, so the allowed ancestor is fixed to the page's own origin.
+    response.headers.setdefault("Content-Security-Policy", "frame-ancestors 'self'")
+    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    return response
 
 
 @app.route("/")
