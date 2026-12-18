@@ -20,6 +20,14 @@ MAX_TTL_SECONDS = 900
 DEFAULT_IDLE_DUTY = 22
 COOLING_DUTY = 50
 
+# Blind floor (owner ruling t_a20196d9, Discord 1583619817850798135): when the agent cannot
+# see a required temperature for BLIND_GRACE_SECONDS in a row, it stops holding the last
+# duty and runs at least BLIND_DUTY until a valid reading returns. The grace keeps a
+# one-tick failure quiet: a container recreate (app.update) showed one blind tick and was
+# normal 6 s later (2026-12-18 drill); the Studio watchdog took over 55 s after an agent loss.
+BLIND_GRACE_SECONDS = 60
+BLIND_DUTY = 50
+
 # Single source of truth for every temperature threshold.
 # SAFETY thresholds (drive/cpu hot + recovery) drive the fan policy in evaluate();
 # the display-only warm/hot tiers let the dashboard colour every sensor from ONE
@@ -160,6 +168,8 @@ class SafetyPolicy:
         self._clock = clock
         self._state = store.load()
         self._lock = threading.RLock()
+        # In memory on purpose: a restarted agent starts a fresh grace.
+        self._blind_since: Optional[float] = None
 
     def _save(self) -> None:
         self._store.save(self._state)
@@ -210,6 +220,9 @@ class SafetyPolicy:
                 )
 
             if not status.sensor_ok or cpu_c is None or drive_c is None:
+                if self._blind_since is None:
+                    self._blind_since = current_time
+                reason = "sensor_failure_fail_closed"
                 if status.duty_percent is None:
                     effective = 100
                     locked = False
@@ -217,14 +230,19 @@ class SafetyPolicy:
                     candidate = requested_duty if requested_duty is not None else override_duty
                     effective = status.duty_percent if candidate is None else max(status.duty_percent, candidate)
                     locked = requested_duty is not None and requested_duty < status.duty_percent
+                    if current_time - self._blind_since >= BLIND_GRACE_SECONDS:
+                        # Blind past the grace: do not hold a quiet duty we can no longer justify.
+                        effective = max(effective, BLIND_DUTY)
+                        reason = "sensor_failure_blind_floor"
                 return SafetyDecision(
                     "sensor-failure",
                     effective,
-                    "sensor_failure_fail_closed",
+                    reason,
                     controls_locked=locked or requested_duty is None,
                     override_expires_at=override_expiry,
                 )
 
+            self._blind_since = None  # sight is back: normal policy decides from here
             cpu_c = float(cpu_c)
             drive_c = float(drive_c)
             recovered = drive_c <= RECOVER_DRIVE_C and cpu_c <= RECOVER_CPU_C
