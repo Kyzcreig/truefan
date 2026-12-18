@@ -14,6 +14,12 @@ from .backend import BackendStatus
 DEFAULT_TTL_SECONDS = 300
 MAX_TTL_SECONDS = 900
 
+# Idle floor (normal policy, nothing hot or cooling). The quiet profile is 22%; a deploy
+# can raise it with TRUEFAN_IDLE_DUTY_PERCENT (config.py, 22-49). Cooling and hot stay
+# 50% / 100% whatever the floor is.
+DEFAULT_IDLE_DUTY = 22
+COOLING_DUTY = 50
+
 # Single source of truth for every temperature threshold.
 # SAFETY thresholds (drive/cpu hot + recovery) drive the fan policy in evaluate();
 # the display-only warm/hot tiers let the dashboard colour every sensor from ONE
@@ -146,7 +152,10 @@ class ControlStateStore:
 
 
 class SafetyPolicy:
-    def __init__(self, store: ControlStateStore, *, clock=time.time) -> None:
+    def __init__(self, store: ControlStateStore, *, clock=time.time, idle_duty: int = DEFAULT_IDLE_DUTY) -> None:
+        if isinstance(idle_duty, bool) or not isinstance(idle_duty, int) or not 22 <= idle_duty < COOLING_DUTY:
+            raise ValueError("idle_duty_out_of_range")
+        self.idle_duty = idle_duty
         self._store = store
         self._clock = clock
         self._state = store.load()
@@ -236,7 +245,7 @@ class SafetyPolicy:
             candidate = requested_duty if requested_duty is not None else override_duty
             return SafetyDecision(
                 "normal",
-                candidate if candidate is not None else 22,
+                candidate if candidate is not None else self.idle_duty,
                 "manual_override" if candidate is not None else ("recovered" if just_recovered else "normal_policy"),
                 override_expires_at=override_expiry,
             )

@@ -45,7 +45,11 @@ class ControlService:
     def _publish_status(self, payload: Dict[str, object]) -> Dict[str, object]:
         # Attach the authoritative thresholds so /status is the single source the
         # dashboard colours from (no duplicated magic numbers in the frontend).
-        payload.setdefault("thresholds", THRESHOLDS)
+        # idle_duty_percent rides along so /status shows the floor this agent runs.
+        payload.setdefault(
+            "thresholds",
+            {**THRESHOLDS, "idle_duty_percent": getattr(self.policy, "idle_duty", 22)},
+        )
         with self._snapshot_lock:
             self._last_status = copy.deepcopy(payload)
             self._last_status_error = None

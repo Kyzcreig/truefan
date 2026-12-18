@@ -21,10 +21,12 @@ Safety takes priority over manual requests and persisted overrides:
 | --- | --- | --- |
 | Hot | Max HDD above 50°C or CPU above 70°C | Force 100% |
 | Cooling | A prior hot incident has not recovered | At least 50% |
-| Recovered/normal | Max HDD at or below 45°C and CPU at or below 60°C | Quiet 22% unless an unexpired safe override applies |
+| Recovered/normal | Max HDD at or below 45°C and CPU at or below 60°C | Idle floor (quiet 22% by default, `TRUEFAN_IDLE_DUTY_PERCENT`, 22-49) unless an unexpired safe override applies |
 | Sensor failure | Either required source fails | Never lower known duty; use 100% if current duty is unknown |
 
 Manual duty is 22–100%. Overrides default to 300 seconds and accept 1–900 seconds. Quiet, Cooling, and Emergency are one-shot overrides at 22%, 50%, and 100%. A low request during a hot incident returns `409 safety_locked` without a low-duty write. Every accepted mutation reports requested duty, effective duty, reason, mode, and verified read-back.
+
+The agent's idle floor is set with `TRUEFAN_IDLE_DUTY_PERCENT` on the control service (default 22; accepted 22-49 so it stays under the 50% cooling band; anything else stops the agent at startup). `/status` reports it as `thresholds.idle_duty_percent`. The External watchdog (Studio `nas-fan-watch.sh`) keeps its own quiet duty for when it owns the fans; keep the two equal. Rollback: unset the variable (or set 22) and update the app.
 
 Override expiry and prior-hot state are written atomically to `/data/control-state.json`. No credentials are persisted there.
 
