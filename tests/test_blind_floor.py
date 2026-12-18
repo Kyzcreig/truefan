@@ -153,3 +153,12 @@ def test_service_sensors_blind_then_recover(tmp_path):
     service.tick()  # sight returns
     assert backend.writes == [50, 22]
     assert service.status()["safety"]["reason"] == "normal_policy"
+
+
+def test_blind_floor_with_a_30_idle_floor(tmp_path):
+    clock = _Clock()
+    policy = SafetyPolicy(ControlStateStore(tmp_path / "s.json", clock=clock), clock=clock, idle_duty=30)
+    assert policy.evaluate(_status(sensor_ok=False, hdd=None, duty=30)).effective_duty == 30
+    clock.t += BLIND_GRACE_SECONDS
+    assert policy.evaluate(_status(sensor_ok=False, hdd=None, duty=30)).effective_duty == 50
+    assert policy.evaluate(_status(duty=50)).effective_duty == 30
