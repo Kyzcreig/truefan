@@ -4,6 +4,10 @@ from pathlib import Path
 from typing import Mapping, Optional
 
 
+MIN_IDLE_DUTY_PERCENT = 22
+MAX_IDLE_DUTY_PERCENT = 49  # below the 50% cooling band
+
+
 class ConfigError(RuntimeError):
     """A startup configuration error that never includes secret content."""
 
@@ -55,6 +59,7 @@ class Settings:
     truenas_user: Optional[str] = field(default=None, repr=False)
     truenas_password: Optional[str] = field(default=None, repr=False)
     truenas_verify_tls: bool = True
+    idle_duty_percent: int = 22
 
     @classmethod
     def from_env(cls, *, environ: Optional[Mapping[str, str]] = None):
@@ -68,8 +73,19 @@ class Settings:
             raise ConfigError("TRUEFAN_POLICY_INTERVAL_SECONDS must be numeric") from exc
         if interval <= 0 or interval > 60:
             raise ConfigError("TRUEFAN_POLICY_INTERVAL_SECONDS is out of range")
+        # Idle floor: the duty the normal policy holds when nothing is hot or cooling.
+        # Default 22 (the quiet profile). Bounded 22-49: never below the BMC clamp, never
+        # at or above the 50% cooling band, so it cannot mask the 50% / 100% steps.
+        raw_idle = source.get("TRUEFAN_IDLE_DUTY_PERCENT", "").strip() or "22"
+        try:
+            idle_duty = int(raw_idle)
+        except ValueError as exc:
+            raise ConfigError("TRUEFAN_IDLE_DUTY_PERCENT must be an integer") from exc
+        if not MIN_IDLE_DUTY_PERCENT <= idle_duty <= MAX_IDLE_DUTY_PERCENT:
+            raise ConfigError("TRUEFAN_IDLE_DUTY_PERCENT is out of range (22-49)")
         values = {
             "backend": backend,
+            "idle_duty_percent": idle_duty,
             "agent_token": read_secret_file("TRUEFAN_AGENT_SECRET_FILE", environ=source),
             "state_path": source.get("CONTROL_STATE_PATH", "/data/control-state.json"),
             "policy_interval_seconds": interval,
