@@ -44,6 +44,19 @@ Credentials must be non-empty, read-only files. Do not place secret values in co
 
 The dashboard keeps the UI write token only in `sessionStorage`, so closing the tab clears it. The agent token is never sent to browser JavaScript.
 
+## Access settings (core)
+
+Two non-secret environment settings on `truefan-core`, read at start-up (change = recreate the container, no code change):
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `TRUEFAN_ALLOWED_SOURCES` | empty (any address) | Comma/space-separated client networks in canonical CIDR form, e.g. `10.37.10.0/24`. Every request (pages, `/status`, writes) from a TCP peer outside them gets `403 source_not_allowed`. Loopback is always admitted for the container healthcheck. `X-Forwarded-For` is never read. A malformed entry stops the core at start-up. |
+| `TRUEFAN_UI_WRITE_TOKEN_REQUIRED` | `true` | `false` lets `POST /api/control`, `/api/profile/<p>` and the compatibility write routes run without the UI token. Honoured only while `TRUEFAN_ALLOWED_SOURCES` is set; with no allowlist the token stays required. Any value other than true/false stops the core at start-up. |
+
+`/status` reports the effective values under `access` (`write_token_required`, `source_allowlist`); the dashboard hides the token field when the token is not required. The core-to-agent token, the 22–100% bounds, override TTL expiry and the safety locks are unchanged by either setting.
+
+The allowlist sees the TCP peer. Behind a reverse proxy that peer is the proxy, so restrict the true client at the proxy as well (on the Fleet NAS the `.ace` front door route carries `allow_sources`), and keep the proxy's own address inside the allowlist.
+
 ## AST2600 compose deployment
 
 The included [docker-compose.yaml](docker-compose.yaml) maps `30082:5002`, leaves the agent private, drops all Linux capabilities, and uses no host networking, privileged mode, Docker socket, or host `/sys` write mount.
@@ -88,7 +101,7 @@ Monitoring endpoints remain compatible and LAN-readable:
 - `GET /`, `/api`, `/status`, `/sensors`
 - `/status` includes legacy top-level `profile`, `uptime`, `load`, and `pwm`, plus structured `backend`, `safety`, drive, fan, agent, and control fields.
 
-Core mutations use `Authorization: Bearer <UI write token>`:
+Core mutations use `Authorization: Bearer <UI write token>` (not needed when `TRUEFAN_UI_WRITE_TOKEN_REQUIRED=false`, see Access settings):
 
 - `POST /api/control` with `{"duty_percent": 50, "ttl_seconds": 300}`
 - `POST /api/profile/<quiet|cooling|emergency>` with `{"ttl_seconds": 300}`
