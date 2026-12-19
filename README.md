@@ -51,18 +51,21 @@ The dashboard keeps the UI write token only in `sessionStorage`, so closing the 
 
 ## Access settings (core)
 
-Two non-secret environment settings on `truefan-core`, read at start-up (change = recreate the container, no code change):
+Three non-secret environment settings on `truefan-core`, read at start-up (change = recreate the container, no code change):
 
 | Variable | Default | Effect |
 | --- | --- | --- |
 | `TRUEFAN_ALLOWED_SOURCES` | empty (any address) | Comma/space-separated client networks in canonical CIDR form, e.g. `10.37.10.0/24`. Every request (pages, `/status`, writes) from a TCP peer outside them gets `403 source_not_allowed`. Loopback is always admitted for the container healthcheck. `X-Forwarded-For` is never read. A malformed entry, or a non-blank value that lists no network (`","`), stops the core at start-up. |
 | `TRUEFAN_UI_WRITE_TOKEN_REQUIRED` | `true` | `false` lets `POST /api/control`, `/api/profile/<p>` and the compatibility write routes run without the UI token. Honoured only while `TRUEFAN_ALLOWED_SOURCES` is set; with no allowlist the token stays required. With `false`, every allowlist entry must be `/8` or narrower (IPv4) or `/16` or narrower (IPv6); a broader entry such as `0.0.0.0/0` or `::/0` stops the core at start-up. Any value other than true/false stops the core at start-up. |
+| `TRUEFAN_ALLOWED_HOSTS` | empty | Comma/space-separated `Host` header values a token-free write may carry, e.g. `fans.nas.ace, www.fans.nas.ace, 10.37.10.159:30082`: a lower-case name or IPv4 address, optional `:port`. An entry without a port also matches the default ports 80/443; one with a port matches only that port; no wildcards. Write routes with the token off refuse any other `Host` with `403 host_not_allowed`; reads are not checked. `TRUEFAN_UI_WRITE_TOKEN_REQUIRED=false` is honoured only while this list is set too: empty = the token stays required. A malformed entry stops the core at start-up. |
 
 With the token off, a write must also look like it came from the dashboard itself, because any page open in a browser on an allowed address could otherwise post to it:
 
 - `Sec-Fetch-Site: cross-site` → `403 cross_site_request` (`same-origin`, `same-site` and `none` pass);
 - an `Origin` header that is not this request's own `scheme://host` → `403 cross_origin_request` (the scheme may be the one the TLS front door reports in its forwarded-protocol header; the host is never taken from a header other than `Host`);
 - a `Content-Type` other than `application/json` → `415 unsupported_media_type`, on every write route, the body-less profile routes included.
+
+The `Host` check is the guard against DNS rebinding: a hostile page whose own name is re-pointed at the NAS address is same-origin to the browser, so the `Origin` and `Sec-Fetch-Site` checks pass, but its requests still carry the hostile name in `Host`. The house resolvers do not filter private answers for public names (2026-12-19: AdGuard `.53`, its replicas, the UniFi gateway and NextDNS all return `10.37.10.159` for `10.37.10.159.nip.io`).
 
 A script with neither `Origin` nor `Sec-Fetch-Site` (curl, the Studio watchdog) passes on the source allowlist alone, so send `-H 'Content-Type: application/json'`. With the token on none of this is checked: a cross-site page cannot attach the bearer token.
 

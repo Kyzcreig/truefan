@@ -70,6 +70,7 @@ def harness(tmp_path, monkeypatch):
 
 def post(path, source, token=None, json=None, headers=None):
     all_headers = dict(headers or {})
+    all_headers.setdefault("Host", "10.37.10.159:30082")  # the NAS's direct address, as the Studio watchdog uses
     if token:
         all_headers["Authorization"] = f"Bearer {token}"
     return server.app.test_client().post(path, json=json if json is not None else {"duty_percent": 50, "ttl_seconds": 60},
@@ -90,7 +91,8 @@ def test_default_policy_is_todays_behaviour_token_required_and_any_source(harnes
     assert post("/api/control", TRUSTED, token="wrong").status_code == 403
     assert post("/api/control", TRUSTED, token="ui-only").status_code == 200
     assert get("/status", IOT).status_code == 200
-    assert get("/status", TRUSTED).get_json()["access"] == {"write_token_required": True, "source_allowlist": []}
+    assert get("/status", TRUSTED).get_json()["access"] == {"write_token_required": True, "source_allowlist": [],
+                                                                     "host_allowlist": []}
     assert calls == [("control", 50, 60)]
 
 
@@ -117,8 +119,12 @@ def test_token_on_non_trusted_refused_even_with_the_right_token(harness, source)
 
 # --- toggle OFF ---------------------------------------------------------------------------------------------------
 
-def token_off():
-    return AccessPolicy.from_env({"TRUEFAN_ALLOWED_SOURCES": "10.37.10.0/24", "TRUEFAN_UI_WRITE_TOKEN_REQUIRED": "false"})
+LIVE_HOSTS = "fans.nas.ace, www.fans.nas.ace, 10.37.10.159:30082"
+
+
+def token_off(hosts=LIVE_HOSTS):
+    return AccessPolicy.from_env({"TRUEFAN_ALLOWED_SOURCES": "10.37.10.0/24", "TRUEFAN_UI_WRITE_TOKEN_REQUIRED": "false",
+                                  "TRUEFAN_ALLOWED_HOSTS": hosts})
 
 
 def test_token_off_trusted_control_accepted_without_token(harness):
@@ -130,7 +136,8 @@ def test_token_off_trusted_control_accepted_without_token(harness):
     assert post("/api/profile/emergency", PROXY, json={"ttl_seconds": 120}).status_code == 200
     assert calls == [("control", 50, 60), ("profile", "emergency", 120)]
     assert get("/status", TRUSTED).get_json()["access"] == {
-        "write_token_required": False, "source_allowlist": ["10.37.10.0/24"]}
+        "write_token_required": False, "source_allowlist": ["10.37.10.0/24"],
+        "host_allowlist": ["fans.nas.ace", "www.fans.nas.ace", "10.37.10.159:30082"]}
 
 
 @pytest.mark.parametrize("source", [IOT, GUEST, CAMERAS, LAB, DEFAULT_NET, DOCKER_BRIDGE, "::ffff:10.37.20.31", "fe80::1"])
@@ -276,7 +283,8 @@ def test_token_off_refused_at_startup_when_an_entry_is_too_broad(sources):
 @pytest.mark.parametrize("sources", ["10.0.0.0/8", "10.37.10.0/24", "10.37.10.18/32", "fd00::/16", "fd00:37::/64",
                                      "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"])
 def test_token_off_accepted_behind_networks_of_slash8_or_narrower(sources):
-    policy = AccessPolicy.from_env({"TRUEFAN_ALLOWED_SOURCES": sources, "TRUEFAN_UI_WRITE_TOKEN_REQUIRED": "false"})
+    policy = AccessPolicy.from_env({"TRUEFAN_ALLOWED_SOURCES": sources, "TRUEFAN_UI_WRITE_TOKEN_REQUIRED": "false",
+                                    "TRUEFAN_ALLOWED_HOSTS": "fans.nas.ace"})
     assert policy.write_token_required is False
 
 
@@ -428,3 +436,108 @@ def test_token_on_ignores_cross_site_rules_for_default_policy(harness):
 def test_dashboard_posts_json_so_token_off_writes_pass_the_media_type_rule():
     javascript = (ROOT / "app/static/js/dashboard.js").read_text(encoding="utf-8")
     assert 'const headers = { "Content-Type": "application/json" };' in javascript
+
+
+
+# --- t_b3512932: Host allowlist against DNS rebinding for token-free writes ---------------------------------------
+
+def test_house_resolvers_rebind_note_is_in_the_docstring():
+    # The reason the check exists is recorded next to the setting.
+    assert "10.37.10.159.nip.io" in access_policy.__doc__
+
+
+@pytest.mark.parametrize("host, origin, extra", [
+    # Rebinding: attacker page's name now resolves to the NAS; Origin == its own scheme://Host, Sec-Fetch-Site same-origin
+    ("evil.example:30082", "http://evil.example:30082", None),
+    ("10.37.10.159.nip.io:30082", "http://10.37.10.159.nip.io:30082", None),
+    ("evil.example", "https://evil.example", {"X-Forwarded-Proto": "https"}),
+    ("fans.nas.ace.evil.example", "http://fans.nas.ace.evil.example", None),
+    ("10.37.10.159:30083", "http://10.37.10.159:30083", None),      # listed IP, other port
+    ("10.37.10.159", "http://10.37.10.159", None),                  # listed IP entry carries a port
+    ("www.fans.nas.ace:8443", "http://www.fans.nas.ace:8443", None),  # name entry w/o port: default ports only
+    ("", None, None),
+])
+@pytest.mark.parametrize("path, body", [("/api/control", b'{"duty_percent": 50, "ttl_seconds": 60}'),
+                                        ("/api/profile/emergency", b"{}"), ("/set/emergency", b"{}"),
+                                        ("/pwm/255", b"{}"), ("/restart-container", b"{}")])
+def test_token_off_rebinding_host_refused_on_every_write_route(harness, host, origin, extra, path, body):
+    use, calls = harness
+    use(token_off())
+    response = browser_post(path, host=host, origin=origin, fetch_site="same-origin" if origin else None,
+                            extra=extra, body=body)
+    assert response.status_code == 403
+    assert response.get_json()["error"]["code"] == "host_not_allowed"
+    assert calls == []
+
+
+@pytest.mark.parametrize("host, origin, extra", [
+    ("10.37.10.159:30082", DIRECT, None),
+    ("fans.nas.ace", FRONT_DOOR, {"X-Forwarded-Proto": "https"}),
+    ("fans.nas.ace:443", FRONT_DOOR, {"X-Forwarded-Proto": "https"}),
+    ("FANS.NAS.ACE.", "https://fans.nas.ace.", {"X-Forwarded-Proto": "https"}),
+    ("www.fans.nas.ace", "https://www.fans.nas.ace", {"X-Forwarded-Proto": "https"}),
+])
+def test_token_off_listed_host_accepted(harness, host, origin, extra):
+    use, calls = harness
+    use(token_off())
+    response = browser_post("/api/control", PROXY, host=host, origin=origin, fetch_site="same-origin", extra=extra)
+    assert response.status_code == 200, response.get_json()
+    assert calls == [("control", 50, 60)]
+
+
+def test_token_off_reads_not_host_checked(harness):
+    use, _ = harness
+    use(token_off())
+    response = server.app.test_client().get("/status", headers={"Host": "evil.example"},
+                                            environ_base={"REMOTE_ADDR": TRUSTED})
+    assert response.status_code == 200
+    assert response.get_json()["access"]["host_allowlist"] == ["fans.nas.ace", "www.fans.nas.ace", "10.37.10.159:30082"]
+
+
+def test_token_on_ignores_the_host_allowlist(harness):
+    use, calls = harness
+    use(AccessPolicy.from_env({"TRUEFAN_ALLOWED_SOURCES": "10.37.10.0/24", "TRUEFAN_ALLOWED_HOSTS": "fans.nas.ace"}))
+    assert browser_post("/api/control", host="evil.example").status_code == 401
+    assert browser_post("/api/control", host="evil.example", token="ui-only").status_code == 200
+    assert calls == [("control", 50, 60)]
+
+
+@pytest.mark.parametrize("hosts", [None, "", "   "])
+def test_token_off_without_host_allowlist_fails_closed_to_token_required(harness, hosts):
+    use, calls = harness
+    env = {"TRUEFAN_ALLOWED_SOURCES": "10.37.10.0/24", "TRUEFAN_UI_WRITE_TOKEN_REQUIRED": "false"}
+    if hosts is not None:
+        env["TRUEFAN_ALLOWED_HOSTS"] = hosts
+    policy = AccessPolicy.from_env(env)
+    assert policy.write_token_required is True
+    use(policy)
+    response = browser_post("/api/control", origin=DIRECT, fetch_site="same-origin")
+    assert response.status_code == 401
+    assert response.get_json()["error"]["code"] == "missing_token"
+    assert calls == []
+
+
+@pytest.mark.parametrize("raw, expected", [
+    ("fans.nas.ace", ("fans.nas.ace",)),
+    ("fans.nas.ace,www.fans.nas.ace 10.37.10.159:30082", ("fans.nas.ace", "www.fans.nas.ace", "10.37.10.159:30082")),
+    ("localhost:5002", ("localhost:5002",)),
+])
+def test_allowed_hosts_parse(raw, expected):
+    assert access_policy.parse_allowed_hosts(raw) == expected
+
+
+@pytest.mark.parametrize("raw", [",", "*.nas.ace", "Fans.nas.ace", "http://fans.nas.ace", "fans.nas.ace/",
+                                 "fans.nas.ace:0", "fans.nas.ace:65536", "fans.nas.ace:", "[::1]:5002",
+                                 "fans..nas.ace", "-fans.nas.ace", "fans.nas.ace,fans.nas.ace", "a_b.ace"])
+def test_allowed_hosts_reject_malformed(raw):
+    with pytest.raises(AccessPolicyError):
+        access_policy.parse_allowed_hosts(raw)
+
+
+def test_malformed_host_allowlist_stops_the_core_at_import():
+    run_env = {k: v for k, v in os.environ.items() if not k.startswith("TRUEFAN_")}
+    run_env["TRUEFAN_ALLOWED_HOSTS"] = "*.nas.ace"
+    result = subprocess.run([sys.executable, "-c", "import server"], cwd=APP_DIR, env=run_env,
+                            capture_output=True, text=True, timeout=60)
+    assert result.returncode != 0
+    assert "TRUEFAN_ALLOWED_HOSTS" in result.stderr
