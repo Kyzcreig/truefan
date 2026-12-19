@@ -28,6 +28,15 @@ COOLING_DUTY = 50
 BLIND_GRACE_SECONDS = 60
 BLIND_DUTY = 50
 
+# Warm step for drives (t_581e0a57): idle pool drives sat at 44-51 C for 15+ min on the
+# 30% idle floor (2026-12-18 20:36-20:55 PT) because nothing acted between idle and the
+# 50 C hot line. From DEFAULT_WARM_DRIVE_C the normal policy holds at least the warm duty,
+# and drops back to idle only when the hottest drive is at or below warm - WARM_HYSTERESIS_C.
+# Configured with TRUEFAN_DRIVE_WARM_C / TRUEFAN_WARM_DUTY_PERCENT (config.py).
+DEFAULT_WARM_DRIVE_C = 45
+DEFAULT_WARM_DUTY = 50
+WARM_HYSTERESIS_C = 3
+
 # Single source of truth for every temperature threshold.
 # SAFETY thresholds (drive/cpu hot + recovery) drive the fan policy in evaluate();
 # the display-only warm/hot tiers let the dashboard colour every sensor from ONE
@@ -160,10 +169,27 @@ class ControlStateStore:
 
 
 class SafetyPolicy:
-    def __init__(self, store: ControlStateStore, *, clock=time.time, idle_duty: int = DEFAULT_IDLE_DUTY) -> None:
+    def __init__(
+        self,
+        store: ControlStateStore,
+        *,
+        clock=time.time,
+        idle_duty: int = DEFAULT_IDLE_DUTY,
+        warm_drive_c: int = DEFAULT_WARM_DRIVE_C,
+        warm_duty: int = DEFAULT_WARM_DUTY,
+    ) -> None:
         if isinstance(idle_duty, bool) or not isinstance(idle_duty, int) or not 22 <= idle_duty < COOLING_DUTY:
             raise ValueError("idle_duty_out_of_range")
+        if isinstance(warm_drive_c, bool) or not isinstance(warm_drive_c, int) or not 30 <= warm_drive_c <= HOT_DRIVE_C:
+            raise ValueError("warm_drive_c_out_of_range")
+        if isinstance(warm_duty, bool) or not isinstance(warm_duty, int) or not idle_duty <= warm_duty <= 100:
+            raise ValueError("warm_duty_out_of_range")
         self.idle_duty = idle_duty
+        self.warm_drive_c = warm_drive_c
+        self.warm_recover_c = warm_drive_c - WARM_HYSTERESIS_C
+        self.warm_duty = warm_duty
+        # In memory: a restarted agent re-enters warm on its first reading at or above the line.
+        self._warm = False
         self._store = store
         self._clock = clock
         self._state = store.load()
@@ -260,7 +286,18 @@ class SafetyPolicy:
                 self._state["previous_hot"] = False
                 self._save()
 
+            if drive_c >= self.warm_drive_c:
+                self._warm = True
+            elif drive_c <= self.warm_recover_c:
+                self._warm = False
             candidate = requested_duty if requested_duty is not None else override_duty
+            if self._warm:
+                return SafetyDecision(
+                    "warm",
+                    max(self.warm_duty, candidate if candidate is not None else self.warm_duty),
+                    "warm_band",
+                    override_expires_at=override_expiry,
+                )
             return SafetyDecision(
                 "normal",
                 candidate if candidate is not None else self.idle_duty,

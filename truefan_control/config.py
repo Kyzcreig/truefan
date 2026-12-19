@@ -6,6 +6,9 @@ from typing import Mapping, Optional
 
 MIN_IDLE_DUTY_PERCENT = 22
 MAX_IDLE_DUTY_PERCENT = 49  # below the 50% cooling band
+MIN_WARM_DRIVE_C = 30
+MAX_WARM_DRIVE_C = 50  # the drive hot line; above it the hot rule already forces 100%
+MAX_WARM_DUTY_PERCENT = 100
 
 
 class ConfigError(RuntimeError):
@@ -60,6 +63,8 @@ class Settings:
     truenas_password: Optional[str] = field(default=None, repr=False)
     truenas_verify_tls: bool = True
     idle_duty_percent: int = 22
+    warm_drive_c: int = 45
+    warm_duty_percent: int = 50
 
     @classmethod
     def from_env(cls, *, environ: Optional[Mapping[str, str]] = None):
@@ -83,9 +88,28 @@ class Settings:
             raise ConfigError("TRUEFAN_IDLE_DUTY_PERCENT must be an integer") from exc
         if not MIN_IDLE_DUTY_PERCENT <= idle_duty <= MAX_IDLE_DUTY_PERCENT:
             raise ConfigError("TRUEFAN_IDLE_DUTY_PERCENT is out of range (22-49)")
+        # Warm step: from this hottest-drive reading the normal policy holds at least the
+        # warm duty; idle returns at warm - 3. Bounded 30-50 C (50 is the hot line) and
+        # idle..100 % (never below the idle floor it replaces).
+        raw_warm_c = source.get("TRUEFAN_DRIVE_WARM_C", "").strip() or "45"
+        try:
+            warm_c = int(raw_warm_c)
+        except ValueError as exc:
+            raise ConfigError("TRUEFAN_DRIVE_WARM_C must be an integer") from exc
+        if not MIN_WARM_DRIVE_C <= warm_c <= MAX_WARM_DRIVE_C:
+            raise ConfigError("TRUEFAN_DRIVE_WARM_C is out of range (30-50)")
+        raw_warm_duty = source.get("TRUEFAN_WARM_DUTY_PERCENT", "").strip() or "50"
+        try:
+            warm_duty = int(raw_warm_duty)
+        except ValueError as exc:
+            raise ConfigError("TRUEFAN_WARM_DUTY_PERCENT must be an integer") from exc
+        if not idle_duty <= warm_duty <= MAX_WARM_DUTY_PERCENT:
+            raise ConfigError("TRUEFAN_WARM_DUTY_PERCENT is out of range (idle duty-100)")
         values = {
             "backend": backend,
             "idle_duty_percent": idle_duty,
+            "warm_drive_c": warm_c,
+            "warm_duty_percent": warm_duty,
             "agent_token": read_secret_file("TRUEFAN_AGENT_SECRET_FILE", environ=source),
             "state_path": source.get("CONTROL_STATE_PATH", "/data/control-state.json"),
             "policy_interval_seconds": interval,

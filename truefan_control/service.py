@@ -48,7 +48,12 @@ class ControlService:
         # idle_duty_percent rides along so /status shows the floor this agent runs.
         payload.setdefault(
             "thresholds",
-            {**THRESHOLDS, "idle_duty_percent": getattr(self.policy, "idle_duty", 22)},
+            {
+                **THRESHOLDS,
+                "idle_duty_percent": getattr(self.policy, "idle_duty", 22),
+                "warm_drive_c": getattr(self.policy, "warm_drive_c", 45),
+                "warm_duty_percent": getattr(self.policy, "warm_duty", 50),
+            },
         )
         with self._snapshot_lock:
             self._last_status = copy.deepcopy(payload)

@@ -188,6 +188,7 @@ footer {
 }
 
 .state-orb[data-state="normal"] { background: var(--green); box-shadow: 0 0 0 7px rgba(77, 226, 162, 0.1); }
+.state-orb[data-state="warm"],
 .state-orb[data-state="cooling"] { background: var(--amber); box-shadow: 0 0 0 7px rgba(255, 189, 89, 0.1); }
 .state-orb[data-state="hot"],
 .state-orb[data-state="sensor-failure"] { background: var(--red); box-shadow: 0 0 0 7px rgba(255, 101, 119, 0.1); }
