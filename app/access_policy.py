@@ -23,6 +23,20 @@ TRUEFAN_UI_WRITE_TOKEN_REQUIRED
 
     With the token off, browser write requests must also look same-origin: see ``cross_site_write_refusal``.
 
+TRUEFAN_ALLOWED_HOSTS
+    Comma- or space-separated ``Host`` header values a token-free write may carry: a lower-case DNS name or IPv4
+    address, optionally with ``:port`` (``fans.nas.ace``, ``10.37.10.159:30082``). An entry without a port also
+    matches that name on the default ports (``:80``, ``:443``); an entry with a port matches only that port. No
+    wildcards. Checked only on write routes while the token is off; reads are not affected.
+
+    Why: DNS rebinding. A hostile page whose own name is re-pointed at this server's address is same-origin to the
+    browser, so the Origin and Sec-Fetch-Site checks pass; its requests still carry the hostile name in ``Host``.
+    The house resolvers do not refuse private answers for public names (measured 2026-12-19: AdGuard, its replicas,
+    the UniFi gateway and NextDNS all return 10.37.10.159 for ``10.37.10.159.nip.io``), so this check is the guard.
+
+    The token is honoured off only while this list is set as well: with no host list the token stays required (fail
+    closed, same rule as the source allowlist). A malformed entry stops the core at start-up.
+
 The control agent's own token (core -> control) is not touched by either setting.
 """
 
@@ -34,11 +48,16 @@ import re
 
 ALLOWED_SOURCES_ENV = "TRUEFAN_ALLOWED_SOURCES"
 TOKEN_REQUIRED_ENV = "TRUEFAN_UI_WRITE_TOKEN_REQUIRED"
+ALLOWED_HOSTS_ENV = "TRUEFAN_ALLOWED_HOSTS"
 
 _LOOPBACK = (ipaddress.ip_network("127.0.0.0/8"), ipaddress.ip_network("::1/128"))
 _TRUE = {"1", "true", "yes", "on"}
 _FALSE = {"0", "false", "no", "off"}
 _MAX_NETWORKS = 64
+_MAX_HOSTS = 32
+_HOST_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+_HOST_ENTRY = re.compile(rf"^(?P<name>{_HOST_LABEL}(?:\.{_HOST_LABEL})*)(?::(?P<port>[1-9][0-9]{{0,4}}))?$")
+_DEFAULT_PORTS = {"80", "443"}
 # Token-off is honoured only behind networks at least this narrow (see the module docstring).
 _TOKEN_OFF_MIN_PREFIX = {4: 8, 6: 16}
 
@@ -68,6 +87,28 @@ def parse_allowed_sources(raw: str | None) -> tuple:
             raise AccessPolicyError(f"{ALLOWED_SOURCES_ENV} entry {entry!r} is listed twice")
         networks.append(network)
     return tuple(networks)
+
+
+def parse_allowed_hosts(raw: str | None) -> tuple:
+    entries = [item for item in re.split(r"[,\s]+", (raw or "").strip()) if item]
+    if not entries and (raw or "").strip():
+        raise AccessPolicyError(f"{ALLOWED_HOSTS_ENV} is set but lists no host ({raw!r})")
+    if len(entries) > _MAX_HOSTS:
+        raise AccessPolicyError(f"{ALLOWED_HOSTS_ENV} lists more than {_MAX_HOSTS} hosts")
+    hosts = []
+    for entry in entries:
+        match = _HOST_ENTRY.match(entry)
+        if match is None or entry != entry.lower():
+            raise AccessPolicyError(
+                f"{ALLOWED_HOSTS_ENV} entry {entry!r} is not a lower-case host or host:port such as fans.nas.ace"
+            )
+        port = match.group("port")
+        if port is not None and int(port) > 65535:
+            raise AccessPolicyError(f"{ALLOWED_HOSTS_ENV} entry {entry!r} has a port above 65535")
+        if entry in hosts:
+            raise AccessPolicyError(f"{ALLOWED_HOSTS_ENV} entry {entry!r} is listed twice")
+        hosts.append(entry)
+    return tuple(hosts)
 
 
 def parse_token_required(raw: str | None) -> bool:
@@ -111,9 +152,10 @@ def _own_origins(headers, scheme: str, host: str) -> set:
 
 
 class AccessPolicy:
-    def __init__(self, allowed_sources: tuple = (), token_required_setting: bool = True):
+    def __init__(self, allowed_sources: tuple = (), token_required_setting: bool = True, allowed_hosts: tuple = ()):
         self.allowed_sources = tuple(allowed_sources)
         self.token_required_setting = bool(token_required_setting)
+        self.allowed_hosts = tuple(allowed_hosts)
         if not self.token_required_setting:
             broad = _too_broad_for_token_off(self.allowed_sources)
             if broad:
@@ -125,7 +167,11 @@ class AccessPolicy:
     @classmethod
     def from_env(cls, environ=None) -> "AccessPolicy":
         env = os.environ if environ is None else environ
-        return cls(parse_allowed_sources(env.get(ALLOWED_SOURCES_ENV)), parse_token_required(env.get(TOKEN_REQUIRED_ENV)))
+        return cls(
+            parse_allowed_sources(env.get(ALLOWED_SOURCES_ENV)),
+            parse_token_required(env.get(TOKEN_REQUIRED_ENV)),
+            parse_allowed_hosts(env.get(ALLOWED_HOSTS_ENV)),
+        )
 
     @property
     def restricts_sources(self) -> bool:
@@ -133,8 +179,20 @@ class AccessPolicy:
 
     @property
     def write_token_required(self) -> bool:
-        # Token off is honoured only behind a source allowlist (fail closed otherwise).
-        return self.token_required_setting or not self.restricts_sources
+        # Token off is honoured only behind a source allowlist AND a host allowlist (fail closed otherwise).
+        return self.token_required_setting or not self.restricts_sources or not self.allowed_hosts
+
+    def host_allowed(self, host: str | None) -> bool:
+        """True when the request's Host header names this server as listed in TRUEFAN_ALLOWED_HOSTS."""
+        value = (host or "").strip().lower()
+        name, sep, port = value.rpartition(":") if ":" in value else (value, "", "")
+        name = name.rstrip(".")
+        if not name:
+            return False
+        candidates = {f"{name}:{port}"} if sep else {name}
+        if not sep or port in _DEFAULT_PORTS:
+            candidates.add(name)
+        return any(candidate in self.allowed_hosts for candidate in candidates)
 
     def source_allowed(self, remote_addr: str | None) -> bool:
         if not self.restricts_sources:
@@ -170,4 +228,5 @@ class AccessPolicy:
         return {
             "write_token_required": self.write_token_required,
             "source_allowlist": [str(network) for network in self.allowed_sources],
+            "host_allowlist": list(self.allowed_hosts),
         }

@@ -22,6 +22,8 @@ services:
       # false = browser writes need no UI token, honoured only when TRUEFAN_ALLOWED_SOURCES is set; then every
       # allowlist entry must be /8 or narrower (IPv6 /16) and writes must be same-origin JSON (see README).
       TRUEFAN_UI_WRITE_TOKEN_REQUIRED: "${TRUEFAN_UI_WRITE_TOKEN_REQUIRED:-true}"
+      # Host header values a token-free write may carry (DNS-rebinding guard); token off needs this set too.
+      TRUEFAN_ALLOWED_HOSTS: "${TRUEFAN_ALLOWED_HOSTS:-}"
     secrets:
       - agent_token
       - ui_write_token

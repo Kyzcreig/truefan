@@ -22,10 +22,14 @@ LOGGER = logging.getLogger(__name__)
 # Read once at start-up; a malformed setting raises here and gunicorn does not boot (see access_policy.py).
 ACCESS_POLICY = AccessPolicy.from_env()
 LOGGER.warning(
-    "access policy: write_token_required=%s source_allowlist=%s",
+    "access policy: write_token_required=%s source_allowlist=%s host_allowlist=%s",
     ACCESS_POLICY.write_token_required,
     [str(network) for network in ACCESS_POLICY.allowed_sources] or "any",
+    list(ACCESS_POLICY.allowed_hosts) or "none",
 )
+if not ACCESS_POLICY.token_required_setting and ACCESS_POLICY.write_token_required:
+    LOGGER.warning("access policy: TRUEFAN_UI_WRITE_TOKEN_REQUIRED=false ignored; it needs both "
+                   "TRUEFAN_ALLOWED_SOURCES and TRUEFAN_ALLOWED_HOSTS set, so the UI token stays required")
 
 DEFAULT_SENSORS = [
     {"name": "cpu", "value": 0.0},
@@ -178,6 +182,11 @@ def _require_write_access():
         # _enforce_source_allowlist already admitted this peer (the policy never drops the token without one).
         # A browser on an allowed address can still be driven by another site's page, so the write must look
         # same-origin (Origin / Sec-Fetch-Site) and carry a JSON body (forces a CORS preflight cross-origin).
+        # DNS rebinding makes a hostile page same-origin; its Host header still names the hostile site, so the
+        # Host must be one of TRUEFAN_ALLOWED_HOSTS (the policy never drops the token without that list either).
+        if not ACCESS_POLICY.host_allowed(request.host):
+            LOGGER.warning("refused token-free write from %s: host %r not allowed", request.remote_addr, request.host)
+            return False, "host_not_allowed", "Write requests must name this dashboard's own host", 403
         refusal = ACCESS_POLICY.cross_site_write_refusal(request.headers, request.scheme, request.host)
         if refusal is not None:
             status_code, code, message = refusal
