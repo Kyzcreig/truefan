@@ -21,12 +21,15 @@ Safety takes priority over manual requests and persisted overrides:
 | --- | --- | --- |
 | Hot | Max HDD above 50°C or CPU above 70°C | Force 100% |
 | Cooling | A prior hot incident has not recovered | At least 50% |
+| Warm | Max HDD at or above `TRUEFAN_DRIVE_WARM_C` (default 45°C); stays warm until max HDD is at or below warm - 3 (42°C) | At least `TRUEFAN_WARM_DUTY_PERCENT` (default 50%) |
 | Recovered/normal | Max HDD at or below 45°C and CPU at or below 60°C | Idle floor (quiet 22% by default, `TRUEFAN_IDLE_DUTY_PERCENT`, 22-49) unless an unexpired safe override applies |
 | Sensor failure | Either required source fails | Never lower known duty; use 100% if current duty is unknown. Blind for 60 s in a row: at least 50% (`sensor_failure_blind_floor`) until a valid reading returns |
 
 Manual duty is 22–100%. Overrides default to 300 seconds and accept 1–900 seconds. Quiet, Cooling, and Emergency are one-shot overrides at 22%, 50%, and 100%. A low request during a hot incident returns `409 safety_locked` without a low-duty write. Every accepted mutation reports requested duty, effective duty, reason, mode, and verified read-back.
 
 The agent's idle floor is set with `TRUEFAN_IDLE_DUTY_PERCENT` on the control service (default 22; accepted 22-49 so it stays under the 50% cooling band; anything else stops the agent at startup). `/status` reports it as `thresholds.idle_duty_percent`. The External watchdog (Studio `nas-fan-watch.sh`) keeps its own quiet duty for when it owns the fans; keep the two equal. Rollback: unset the variable (or set 22) and update the app.
+
+The warm step is set with `TRUEFAN_DRIVE_WARM_C` (default 45; accepted 30-50, 50 being the hot line) and `TRUEFAN_WARM_DUTY_PERCENT` (default 50; accepted from the idle floor up to 100). The agent leaves warm when the hottest drive is at or below the warm line minus 3. Anything out of range stops the agent at startup. `/status` shows state `warm` (reason `warm_band`) and reports the settings as `thresholds.warm_drive_c` and `thresholds.warm_duty_percent`. Rollback: set `TRUEFAN_DRIVE_WARM_C=50` and `TRUEFAN_WARM_DUTY_PERCENT` equal to the idle floor, or deploy the previous image.
 
 Override expiry and prior-hot state are written atomically to `/data/control-state.json`. No credentials are persisted there.
 

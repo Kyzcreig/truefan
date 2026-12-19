@@ -60,7 +60,7 @@ def test_floor_30_normal_policy_and_steps_unchanged(tmp_path):
     assert (hot.state, hot.effective_duty) == ("hot", 100)
     cooling = policy.evaluate(_status(cpu=65, hdd=40, duty=100))
     assert (cooling.state, cooling.effective_duty) == ("cooling", 50)
-    recovered = policy.evaluate(_status(cpu=60, hdd=45, duty=50))
+    recovered = policy.evaluate(_status(cpu=60, hdd=42, duty=50))  # 45 is the warm band (t_581e0a57)
     assert (recovered.state, recovered.effective_duty, recovered.reason) == ("normal", 30, "recovered")
     drive_hot = policy.evaluate(_status(cpu=40, hdd=51, duty=30))
     assert (drive_hot.state, drive_hot.effective_duty) == ("hot", 100)

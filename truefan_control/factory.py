@@ -25,5 +25,10 @@ def build_service(settings: Settings) -> ControlService:
         backend = Ast2600Backend(ipmi, redfish, truenas)
     else:
         backend = HwmonPwmBackend()
-    policy = SafetyPolicy(ControlStateStore(settings.state_path), idle_duty=settings.idle_duty_percent)
+    policy = SafetyPolicy(
+        ControlStateStore(settings.state_path),
+        idle_duty=settings.idle_duty_percent,
+        warm_drive_c=settings.warm_drive_c,
+        warm_duty=settings.warm_duty_percent,
+    )
     return ControlService(backend, policy)
