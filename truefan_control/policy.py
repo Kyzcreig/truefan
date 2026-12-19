@@ -71,14 +71,19 @@ THRESHOLDS = {
 }
 
 
-def _is_hot(value, threshold) -> bool:
+def _finite(value) -> Optional[float]:
     if value is None or isinstance(value, bool):
-        return False
+        return None
     try:
         reading = float(value)
     except (TypeError, ValueError):
-        return False
-    return math.isfinite(reading) and reading > threshold
+        return None
+    return reading if math.isfinite(reading) else None
+
+
+def _is_hot(value, threshold) -> bool:
+    reading = _finite(value)
+    return reading is not None and reading > threshold
 
 
 class SafetyLocked(RuntimeError):
@@ -228,6 +233,15 @@ class SafetyPolicy:
             override_duty = int(override["duty_percent"]) if override else None
             override_expiry = float(override["expires_at"]) if override else None
             cpu_c, drive_c = self._required_temperatures(status)
+            # The warm latch follows every drive reading, also while hot or cooling decide the
+            # duty: a pool that goes idle -> 51 C -> 44 C has crossed the warm line and must
+            # not drop to idle before it reads the recover line (Prism 8d689d931e6f).
+            warm_reading = _finite(drive_c)
+            if warm_reading is not None:
+                if warm_reading >= self.warm_drive_c:
+                    self._warm = True
+                elif warm_reading <= self.warm_recover_c:
+                    self._warm = False
 
             # A hot reading forces 100% even when another source failed. The sensor-failure
             # branch below only holds the current duty, so a failed drive read (TrueNAS WS
@@ -286,10 +300,6 @@ class SafetyPolicy:
                 self._state["previous_hot"] = False
                 self._save()
 
-            if drive_c >= self.warm_drive_c:
-                self._warm = True
-            elif drive_c <= self.warm_recover_c:
-                self._warm = False
             candidate = requested_duty if requested_duty is not None else override_duty
             if self._warm:
                 return SafetyDecision(

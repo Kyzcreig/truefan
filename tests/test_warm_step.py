@@ -145,3 +145,21 @@ def test_service_writes_warm_duty_and_publishes_it(tmp_path):
     assert published["safety"]["state"] == "warm"
     assert published["thresholds"]["warm_drive_c"] == 45
     assert published["thresholds"]["warm_duty_percent"] == 50
+
+
+def test_warm_latch_survives_hot_and_cooling(tmp_path):
+    # Prism 8d689d931e6f: idle straight to hot, cool to 44 C -> warm, not idle; 42 C -> idle.
+    policy = _policy(tmp_path)
+    assert _step(policy, 40) == ("normal", 30)
+    assert _step(policy, 51) == ("hot", 100)
+    assert _step(policy, 46) == ("cooling", 50)
+    assert _step(policy, 44) == ("warm", 50)
+    assert _step(policy, 43) == ("warm", 50)
+    assert _step(policy, 42) == ("normal", 30)
+
+
+def test_warm_latch_set_by_hot_cpu_with_warm_drives(tmp_path):
+    # Latch follows the drive reading even when the CPU alone decides hot.
+    policy = _policy(tmp_path)
+    assert _step(policy, 46, cpu=75) == ("hot", 100)
+    assert _step(policy, 44, cpu=50) == ("warm", 50)
