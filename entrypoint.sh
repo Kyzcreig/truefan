@@ -14,7 +14,6 @@ component="${TRUEFAN_COMPONENT:-truefan-core}"
 case "$component" in
   truefan-core)
     require_secret_file CONTROL_AGENT_TOKEN_FILE "${CONTROL_AGENT_TOKEN_FILE:-}"
-    require_secret_file TRUEFAN_UI_WRITE_TOKEN_FILE "${TRUEFAN_UI_WRITE_TOKEN_FILE:-}"
     exec gunicorn --workers 2 --bind 0.0.0.0:5002 --chdir /opt/truefan/app server:app
     ;;
   truefan-control)

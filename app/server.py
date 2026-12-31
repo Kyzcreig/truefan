@@ -1,9 +1,7 @@
 import copy
 import logging
 import os
-import secrets
 import time
-from pathlib import Path
 
 from flask import Flask, jsonify, render_template, request
 from werkzeug.exceptions import HTTPException
@@ -22,14 +20,11 @@ LOGGER = logging.getLogger(__name__)
 # Read once at start-up; a malformed setting raises here and gunicorn does not boot (see access_policy.py).
 ACCESS_POLICY = AccessPolicy.from_env()
 LOGGER.warning(
-    "access policy: write_token_required=%s source_allowlist=%s host_allowlist=%s",
-    ACCESS_POLICY.write_token_required,
+    "access policy: writes_enabled=%s source_allowlist=%s host_allowlist=%s",
+    ACCESS_POLICY.writes_enabled,
     [str(network) for network in ACCESS_POLICY.allowed_sources] or "any",
     list(ACCESS_POLICY.allowed_hosts) or "none",
 )
-if not ACCESS_POLICY.token_required_setting and ACCESS_POLICY.write_token_required:
-    LOGGER.warning("access policy: TRUEFAN_UI_WRITE_TOKEN_REQUIRED=false ignored; it needs both "
-                   "TRUEFAN_ALLOWED_SOURCES and TRUEFAN_ALLOWED_HOSTS set, so the UI token stays required")
 
 DEFAULT_SENSORS = [
     {"name": "cpu", "value": 0.0},
@@ -165,43 +160,21 @@ def _build_status_payload() -> dict:
     return payload
 
 
-def _read_secret_file(variable: str):
-    path = os.getenv(variable, "").strip()
-    if not path:
-        return None
-    try:
-        value = Path(path).read_text(encoding="utf-8").strip()
-        return value or None
-    except OSError:
-        return None
-
-
 def _require_write_access():
-    if not ACCESS_POLICY.write_token_required:
-        # Token requirement switched off by TRUEFAN_UI_WRITE_TOKEN_REQUIRED=false; the source allowlist in
-        # _enforce_source_allowlist already admitted this peer (the policy never drops the token without one).
-        # A browser on an allowed address can still be driven by another site's page, so the write must look
-        # same-origin (Origin / Sec-Fetch-Site) and carry a JSON body (forces a CORS preflight cross-origin).
-        # DNS rebinding makes a hostile page same-origin; its Host header still names the hostile site, so the
-        # Host must be one of TRUEFAN_ALLOWED_HOSTS (the policy never drops the token without that list either).
-        if not ACCESS_POLICY.host_allowed(request.host):
-            LOGGER.warning("refused token-free write from %s: host %r not allowed", request.remote_addr, request.host)
-            return False, "host_not_allowed", "Write requests must name this dashboard's own host", 403
-        refusal = ACCESS_POLICY.cross_site_write_refusal(request.headers, request.scheme, request.host)
-        if refusal is not None:
-            status_code, code, message = refusal
-            LOGGER.warning("refused token-free write from %s: %s", request.remote_addr, code)
-            return False, code, message, status_code
-        return True, "", "", 200
-    header = request.headers.get("Authorization", "")
-    if not header.startswith("Bearer "):
-        return False, "missing_token", "Missing Bearer token", 401
-    expected = _read_secret_file("TRUEFAN_UI_WRITE_TOKEN_FILE")
-    if not expected:
-        return False, "write_auth_unavailable", "UI write authorization is not configured", 503
-    presented = header[len("Bearer ") :].strip()
-    if not secrets.compare_digest(presented, expected):
-        return False, "invalid_token", "Invalid token", 403
+    # No token: _enforce_source_allowlist already admitted this peer, and writes stay off without that list.
+    if not ACCESS_POLICY.writes_enabled:
+        return (False, "writes_not_configured",
+                "Fan control is off until TRUEFAN_ALLOWED_SOURCES and TRUEFAN_ALLOWED_HOSTS are both set", 403)
+    # DNS rebinding makes a hostile page same-origin; its Host header still names the hostile site.
+    if not ACCESS_POLICY.host_allowed(request.host):
+        LOGGER.warning("refused write from %s: host %r not allowed", request.remote_addr, request.host)
+        return False, "host_not_allowed", "Write requests must name this dashboard's own host", 403
+    # Another site's page can drive a browser on an allowed address, so the write must look same-origin and be JSON.
+    refusal = ACCESS_POLICY.cross_site_write_refusal(request.headers, request.scheme, request.host)
+    if refusal is not None:
+        status_code, code, message = refusal
+        LOGGER.warning("refused write from %s: %s", request.remote_addr, code)
+        return False, code, message, status_code
     return True, "", "", 200
 
 
@@ -290,7 +263,7 @@ def _enforce_source_allowlist():
 
 @app.after_request
 def _forbid_framing(response):
-    # No other origin may frame the dashboard (click-jacking a token-free Emergency button). Nothing of the owner's
+    # No other origin may frame the dashboard (click-jacking the Emergency button). Nothing of the owner's
     # embeds this page today, so the allowed ancestor is fixed to the page's own origin.
     response.headers.setdefault("Content-Security-Policy", "frame-ancestors 'self'")
     response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
