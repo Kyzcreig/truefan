@@ -188,9 +188,10 @@ class AccessPolicy:
     def cross_site_write_refusal(self, headers, scheme: str, host: str):
         """Return (status, code, message) when a write looks cross-site, else None.
 
-        A browser on an allowed address can be driven by another site's page. Rules: Sec-Fetch-Site ``cross-site`` is refused; an ``Origin`` header that does
-        not equal this request's own scheme://host is refused; a body that is not ``application/json`` is refused
-        (415), which forces a CORS preflight on any cross-origin fetch, and this server answers no preflight.
+        A browser on an allowed address can be driven by another site's page. Rules: Sec-Fetch-Site ``cross-site`` is
+        refused; an ``Origin`` header that does not equal this request's own scheme://host is refused; a body that is
+        not ``application/json`` is refused (415), which forces a CORS preflight on any cross-origin fetch, and this
+        server answers no preflight.
         A request carrying neither Origin nor Sec-Fetch-Site (curl, scripts) passes on the source allowlist alone.
         """
         fetch_site = (headers.get("Sec-Fetch-Site") or "").strip().lower()
