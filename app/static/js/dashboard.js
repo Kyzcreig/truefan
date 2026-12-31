@@ -2,7 +2,6 @@
   "use strict";
 
   const POLL_MS = 5000;
-  const TOKEN_KEY = "truefan.uiWriteToken";
 
   // Fallback thresholds ONLY if /status doesn't carry them (older agent). The
   // server (truefan_control/policy.py THRESHOLDS) is the authoritative source.
@@ -40,8 +39,6 @@
     fanCount: byId("fan-count"),
     backend: byId("backend-name"),
     lock: byId("control-lock"),
-    token: byId("write-token"),
-    saveToken: byId("save-token"),
     slider: byId("duty-slider"),
     sliderValue: byId("slider-value"),
     ttl: byId("ttl-seconds"),
@@ -53,9 +50,6 @@
 
   let serverAllowsControl = false;
   let actionInFlight = false;
-  // Server says whether writes need the UI token (TRUEFAN_UI_WRITE_TOKEN_REQUIRED). Unknown = required.
-  let writeTokenRequired = true;
-  const authRow = elements.token ? elements.token.closest(".auth-row") : null;
 
   function text(element, value) {
     if (element) element.textContent = String(value);
@@ -123,6 +117,7 @@
     sensor_failure_fail_closed: "Sensor failure: temperature readings are unavailable, so lowering fan duty is refused (fail-closed).",
     "status unavailable": "The dashboard cannot reach the control agent. Monitoring and control are unavailable.",
     "Agent offline": "The control agent is offline. Fan control is unavailable; monitoring may be stale.",
+    writes_not_configured: "Fan control is off on this install: set TRUEFAN_ALLOWED_SOURCES and TRUEFAN_ALLOWED_HOSTS on truefan-core.",
     "Applying override": "A control request is in flight — waiting for the write and read-back verification.",
   };
 
@@ -217,8 +212,11 @@
     text(elements.fanCount, `${fanEntries.length} fan${fanEntries.length === 1 ? "" : "s"}`);
 
     const access = data.access && typeof data.access === "object" ? data.access : {};
-    writeTokenRequired = access.write_token_required !== false;
-    if (authRow) authRow.hidden = !writeTokenRequired;
+    if (access.writes_enabled === false) {
+      // No safety state passed: the hot-lock Emergency exception must not enable a button the server refuses.
+      updateControlAvailability(false, "writes_not_configured", "");
+      return;
+    }
 
     const locked = safety.controls_locked === true;
     updateControlAvailability(data.pwm_control_enabled === true && !locked, locked ? (safety.reason || "") : "Agent offline", state);
@@ -229,20 +227,10 @@
     text(elements.result, message);
   }
 
-  function token() {
-    return sessionStorage.getItem(TOKEN_KEY) || "";
-  }
-
   async function post(path, body) {
-    const headers = { "Content-Type": "application/json" };
-    if (writeTokenRequired) {
-      const writeToken = token();
-      if (!writeToken) throw new Error("Enter the UI write token for this tab first.");
-      headers["Authorization"] = `Bearer ${writeToken}`;
-    }
     const response = await fetch(path, {
       method: "POST",
-      headers,
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
     const payload = await response.json().catch(() => ({}));
@@ -289,17 +277,6 @@
     }
   }
 
-  elements.token.value = token();
-  elements.saveToken.addEventListener("click", () => {
-    const value = elements.token.value.trim();
-    if (value) {
-      sessionStorage.setItem(TOKEN_KEY, value);
-      showResult("UI write token is active for this browser tab.", "success");
-    } else {
-      sessionStorage.removeItem(TOKEN_KEY);
-      showResult("UI write token cleared from this browser tab.");
-    }
-  });
   elements.slider.addEventListener("input", () => text(elements.sliderValue, `${elements.slider.value}%`));
   elements.apply.addEventListener("click", () => runAction(() => post("/api/control", {
     duty_percent: Number(elements.slider.value),

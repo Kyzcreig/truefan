@@ -99,12 +99,15 @@ def test_monitoring_degrades_honestly_when_agent_is_unavailable(monkeypatch):
     assert payload["fan"] == {"fan1": 1000}
 
 
-def test_ui_write_token_is_distinct_and_agent_token_stays_server_side(tmp_path, monkeypatch):
-    ui_file = tmp_path / "ui-token"
+def _allow_writes(monkeypatch):
+    monkeypatch.setattr(server, "ACCESS_POLICY", server.AccessPolicy.from_env(
+        {"TRUEFAN_ALLOWED_SOURCES": "10.37.10.0/24", "TRUEFAN_ALLOWED_HOSTS": "localhost"}))
+
+
+def test_browser_write_needs_no_token_and_agent_token_stays_server_side(tmp_path, monkeypatch):
+    _allow_writes(monkeypatch)
     agent_file = tmp_path / "agent-token"
-    ui_file.write_text("ui-only\n", encoding="utf-8")
     agent_file.write_text("agent-only\n", encoding="utf-8")
-    monkeypatch.setenv("TRUEFAN_UI_WRITE_TOKEN_FILE", str(ui_file))
     monkeypatch.setenv("CONTROL_AGENT_TOKEN_FILE", str(agent_file))
     calls = []
     monkeypatch.setattr(
@@ -124,29 +127,20 @@ def test_ui_write_token_is_distinct_and_agent_token_stays_server_side(tmp_path, 
     )
     client = server.app.test_client()
 
-    assert client.post("/api/control", json={"duty_percent": 50}).status_code == 401
-    assert client.post(
-        "/api/control",
-        json={"duty_percent": 50},
-        headers={"Authorization": "Bearer agent-only"},
-    ).status_code == 403
     accepted = client.post(
         "/api/control",
         json={"duty_percent": 50, "ttl_seconds": 60},
-        headers={"Authorization": "Bearer ui-only"},
     )
 
     assert accepted.status_code == 200
     assert accepted.get_json()["data"]["effective_duty"] == 50
     assert calls == [(50, 60)]
     assert control_client._build_headers()["Authorization"] == "Bearer agent-only"
-    assert "ui-only" not in str(control_client._build_headers())
+    assert "agent-only" not in accepted.get_data(as_text=True)
 
 
-def test_legacy_pwm_maps_to_safe_percent_and_agent_409_is_preserved(tmp_path, monkeypatch):
-    ui_file = tmp_path / "ui-token"
-    ui_file.write_text("ui-only", encoding="utf-8")
-    monkeypatch.setenv("TRUEFAN_UI_WRITE_TOKEN_FILE", str(ui_file))
+def test_legacy_pwm_maps_to_safe_percent_and_agent_409_is_preserved(monkeypatch):
+    _allow_writes(monkeypatch)
     calls = []
 
     def locked(duty, ttl):
@@ -165,7 +159,7 @@ def test_legacy_pwm_maps_to_safe_percent_and_agent_409_is_preserved(tmp_path, mo
     monkeypatch.setattr(server, "agent_request_control", locked)
     response = server.app.test_client().post(
         "/pwm/128",
-        headers={"Authorization": "Bearer ui-only"},
+        json={},
     )
 
     assert calls == [(50, 300)]

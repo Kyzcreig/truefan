@@ -1,43 +1,39 @@
-"""Who may reach the dashboard and whether a write needs the UI token.
+"""Who may reach the dashboard and who may write.
 
-Two settings, both read from the environment at import time (a change is a container recreate, not a code change):
+There is no write token (owner's order 2026-12-31, Discord 1588265383725633749): whoever can reach the page can use
+the fan controls. What stands in front of a write is the network (the .ace front door's ``allow_sources`` and the
+Studio's tailnet relay) and, for a client that goes to this port directly, the two lists below. They are address and
+name checks, not authentication.
+
+Both are read from the environment at import time (a change is a container recreate, not a code change). Writes are
+refused with 403 until BOTH are set, so an unconfigured install can be read but not controlled:
 
 TRUEFAN_ALLOWED_SOURCES
     Comma- or space-separated client networks in canonical CIDR form (``10.37.10.0/24``). When set, every request
     whose TCP peer is in none of them is refused with 403 before any route runs, the read-only pages included.
     Loopback (127.0.0.0/8, ::1) is always admitted so the container's own healthcheck keeps working. The peer is
     ``request.remote_addr`` as gunicorn reports it; ``X-Forwarded-For`` and friends are never read, so a client
-    cannot claim an allowed address in a header. Empty or unset = no source restriction (the behaviour before this
-    setting existed). An entry that is not a canonical CIDR stops the process at start-up: a typo must not quietly
-    open or close the site. So does a non-blank value that yields no network at all (``","``): it is a typo, not
-    "unset".
+    cannot claim an allowed address in a header. Empty or unset = any address may read, nobody may write. An entry
+    that is not a canonical CIDR stops the process at start-up: a typo must not quietly open or close the site. So
+    does a non-blank value that yields no network at all (``","``): it is a typo, not "unset".
 
-TRUEFAN_UI_WRITE_TOKEN_REQUIRED
-    ``true`` (default) or ``false``. ``false`` lets the browser write endpoints run without the bearer token, but
-    only while TRUEFAN_ALLOWED_SOURCES is set: with no source allowlist the token stays required, so turning the
-    token off can never leave control open to every address. Any other value is a start-up error.
-
-    With the token off, every allowlist entry must be at least as narrow as /8 (IPv4) or /16 (IPv6); a broader
-    entry (``0.0.0.0/0``, ``::/0``, ``10.0.0.0/7`` ...) stops the core at start-up, because such a list does not
-    really exclude anyone. With at most 64 entries of /8 or narrower the list cannot cover a whole address family.
-
-    With the token off, browser write requests must also look same-origin: see ``cross_site_write_refusal``.
+    Every entry must be at least as narrow as /8 (IPv4) or /16 (IPv6); a broader entry (``0.0.0.0/0``, ``::/0``,
+    ``10.0.0.0/7`` ...) stops the core at start-up, because such a list does not really exclude anyone. With at most
+    64 entries of /8 or narrower the list cannot cover a whole address family.
 
 TRUEFAN_ALLOWED_HOSTS
-    Comma- or space-separated ``Host`` header values a token-free write may carry: a lower-case DNS name or IPv4
-    address, optionally with ``:port`` (``fans.nas.ace``, ``10.37.10.159:30082``). An entry without a port also
-    matches that name on the default ports (``:80``, ``:443``); an entry with a port matches only that port. No
-    wildcards. Checked only on write routes while the token is off; reads are not affected.
+    Comma- or space-separated ``Host`` header values a write may carry: a lower-case DNS name or IPv4 address,
+    optionally with ``:port`` (``fans.nas.ace``, ``10.37.10.159:30082``). An entry without a port also matches that
+    name on the default ports (``:80``, ``:443``); an entry with a port matches only that port. No wildcards. Checked
+    only on write routes; reads are not affected. A malformed entry stops the core at start-up.
 
     Why: DNS rebinding. A hostile page whose own name is re-pointed at this server's address is same-origin to the
     browser, so the Origin and Sec-Fetch-Site checks pass; its requests still carry the hostile name in ``Host``.
     The house resolvers do not refuse private answers for public names (measured 2026-12-19: AdGuard, its replicas,
     the UniFi gateway and NextDNS all return 10.37.10.159 for ``10.37.10.159.nip.io``), so this check is the guard.
 
-    The token is honoured off only while this list is set as well: with no host list the token stays required (fail
-    closed, same rule as the source allowlist). A malformed entry stops the core at start-up.
-
-The control agent's own token (core -> control) is not touched by either setting.
+Browser writes must also look same-origin: see ``cross_site_write_refusal``. The control agent's own token
+(core -> control) is a different thing and stays.
 """
 
 from __future__ import annotations
@@ -47,19 +43,16 @@ import os
 import re
 
 ALLOWED_SOURCES_ENV = "TRUEFAN_ALLOWED_SOURCES"
-TOKEN_REQUIRED_ENV = "TRUEFAN_UI_WRITE_TOKEN_REQUIRED"
 ALLOWED_HOSTS_ENV = "TRUEFAN_ALLOWED_HOSTS"
 
 _LOOPBACK = (ipaddress.ip_network("127.0.0.0/8"), ipaddress.ip_network("::1/128"))
-_TRUE = {"1", "true", "yes", "on"}
-_FALSE = {"0", "false", "no", "off"}
 _MAX_NETWORKS = 64
 _MAX_HOSTS = 32
 _HOST_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 _HOST_ENTRY = re.compile(rf"^(?P<name>{_HOST_LABEL}(?:\.{_HOST_LABEL})*)(?::(?P<port>[1-9][0-9]{{0,4}}))?$")
 _DEFAULT_PORTS = {"80", "443"}
-# Token-off is honoured only behind networks at least this narrow (see the module docstring).
-_TOKEN_OFF_MIN_PREFIX = {4: 8, 6: 16}
+# An allowlist entry must be at least this narrow (see the module docstring).
+_MIN_PREFIX = {4: 8, 6: 16}
 
 
 class AccessPolicyError(ValueError):
@@ -111,15 +104,6 @@ def parse_allowed_hosts(raw: str | None) -> tuple:
     return tuple(hosts)
 
 
-def parse_token_required(raw: str | None) -> bool:
-    value = (raw or "").strip().lower()
-    if not value or value in _TRUE:
-        return True
-    if value in _FALSE:
-        return False
-    raise AccessPolicyError(f"{TOKEN_REQUIRED_ENV} must be true or false, not {raw!r}")
-
-
 def _address(remote_addr: str | None):
     try:
         address = ipaddress.ip_address((remote_addr or "").split("%", 1)[0])
@@ -129,8 +113,8 @@ def _address(remote_addr: str | None):
     return mapped or address
 
 
-def _too_broad_for_token_off(networks) -> list:
-    return [network for network in networks if network.prefixlen < _TOKEN_OFF_MIN_PREFIX[network.version]]
+def _too_broad(networks) -> list:
+    return [network for network in networks if network.prefixlen < _MIN_PREFIX[network.version]]
 
 
 def _own_origins(headers, scheme: str, host: str) -> set:
@@ -152,24 +136,21 @@ def _own_origins(headers, scheme: str, host: str) -> set:
 
 
 class AccessPolicy:
-    def __init__(self, allowed_sources: tuple = (), token_required_setting: bool = True, allowed_hosts: tuple = ()):
+    def __init__(self, allowed_sources: tuple = (), allowed_hosts: tuple = ()):
         self.allowed_sources = tuple(allowed_sources)
-        self.token_required_setting = bool(token_required_setting)
         self.allowed_hosts = tuple(allowed_hosts)
-        if not self.token_required_setting:
-            broad = _too_broad_for_token_off(self.allowed_sources)
-            if broad:
-                raise AccessPolicyError(
-                    f"{TOKEN_REQUIRED_ENV}=false needs every {ALLOWED_SOURCES_ENV} entry to be /8 or narrower (IPv4) "
-                    f"or /16 or narrower (IPv6); too broad: {', '.join(str(network) for network in broad)}"
-                )
+        broad = _too_broad(self.allowed_sources)
+        if broad:
+            raise AccessPolicyError(
+                f"every {ALLOWED_SOURCES_ENV} entry must be /8 or narrower (IPv4) or /16 or narrower (IPv6); "
+                f"too broad: {', '.join(str(network) for network in broad)}"
+            )
 
     @classmethod
     def from_env(cls, environ=None) -> "AccessPolicy":
         env = os.environ if environ is None else environ
         return cls(
             parse_allowed_sources(env.get(ALLOWED_SOURCES_ENV)),
-            parse_token_required(env.get(TOKEN_REQUIRED_ENV)),
             parse_allowed_hosts(env.get(ALLOWED_HOSTS_ENV)),
         )
 
@@ -178,9 +159,9 @@ class AccessPolicy:
         return bool(self.allowed_sources)
 
     @property
-    def write_token_required(self) -> bool:
-        # Token off is honoured only behind a source allowlist AND a host allowlist (fail closed otherwise).
-        return self.token_required_setting or not self.restricts_sources or not self.allowed_hosts
+    def writes_enabled(self) -> bool:
+        # Fail closed: with either list missing nothing would limit who may drive the fans.
+        return self.restricts_sources and bool(self.allowed_hosts)
 
     def host_allowed(self, host: str | None) -> bool:
         """True when the request's Host header names this server as listed in TRUEFAN_ALLOWED_HOSTS."""
@@ -205,10 +186,9 @@ class AccessPolicy:
         return any(address in network for network in self.allowed_sources if network.version == address.version)
 
     def cross_site_write_refusal(self, headers, scheme: str, host: str):
-        """Return (status, code, message) when a token-free write looks cross-site, else None.
+        """Return (status, code, message) when a write looks cross-site, else None.
 
-        Only consulted when the token is not required (a cross-site form cannot attach a bearer token, so token-on
-        mode needs no extra check). Rules: Sec-Fetch-Site ``cross-site`` is refused; an ``Origin`` header that does
+        A browser on an allowed address can be driven by another site's page. Rules: Sec-Fetch-Site ``cross-site`` is refused; an ``Origin`` header that does
         not equal this request's own scheme://host is refused; a body that is not ``application/json`` is refused
         (415), which forces a CORS preflight on any cross-origin fetch, and this server answers no preflight.
         A request carrying neither Origin nor Sec-Fetch-Site (curl, scripts) passes on the source allowlist alone.
@@ -226,7 +206,7 @@ class AccessPolicy:
 
     def describe(self) -> dict:
         return {
-            "write_token_required": self.write_token_required,
+            "writes_enabled": self.writes_enabled,
             "source_allowlist": [str(network) for network in self.allowed_sources],
             "host_allowlist": list(self.allowed_hosts),
         }

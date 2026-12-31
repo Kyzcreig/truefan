@@ -53,13 +53,14 @@ def test_ast2600_compose_has_no_literal_secrets_or_published_agent_port():
     for variable in (
         "TRUEFAN_AGENT_SECRET_FILE",
         "CONTROL_AGENT_TOKEN_FILE",
-        "TRUEFAN_UI_WRITE_TOKEN_FILE",
         "BMC_USER_FILE",
         "BMC_PASSWORD_FILE",
         "TRUENAS_USER_FILE",
         "TRUENAS_PASSWORD_FILE",
     ):
         assert variable in compose
+    for path in ("docker-compose.yaml", "entrypoint.sh", "app/server.py", "app/access_policy.py"):
+        assert "UI_WRITE_TOKEN" not in read(path)
     assert "privileged:" not in compose
     assert "network_mode: host" not in compose
     assert 'TRUENAS_TLS_VERIFY: "false"' in compose

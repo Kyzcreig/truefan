@@ -8,7 +8,7 @@ The Fleet NAS target is TrueNAS SCALE with an AST2600 BMC. The off-box **Externa
 
 One non-root image runs one of two components selected by `TRUEFAN_COMPONENT`:
 
-- `truefan-core` serves Gunicorn/Flask on port 5002. Monitoring routes are unauthenticated; browser mutations require a UI write token. The core reaches the agent with a different control-agent token.
+- `truefan-core` serves Gunicorn/Flask on port 5002. Nothing on it asks for a login or a token: whoever can reach the page can use the fan controls, so the network in front of it is the door (see Access settings). The core reaches the agent with a control-agent token the browser never sees.
 - `truefan-control` serves Uvicorn/FastAPI on port 5088. It owns BMC/TrueNAS reads, fan writes, the safety loop, and `/data/control-state.json`. The compose example does not publish this port.
 
 The AST2600 backend uses LAN IPMI with the password placed only in the child process environment. BMC thermal/fan telemetry comes from Redfish, and per-drive temperatures come from the TrueNAS WebSocket JSON-RPC API. All network operations are bounded by timeouts.
@@ -41,25 +41,25 @@ Credentials must be non-empty, read-only files. Do not place secret values in co
 | --- | --- | --- |
 | Agent | `TRUEFAN_AGENT_SECRET_FILE` | Bearer token accepted by the agent |
 | Core | `CONTROL_AGENT_TOKEN_FILE` | Same agent bearer token, mounted separately |
-| Core | `TRUEFAN_UI_WRITE_TOKEN_FILE` | Distinct token entered by dashboard users |
 | Agent | `BMC_USER_FILE` | BMC/IPMI user |
 | Agent | `BMC_PASSWORD_FILE` | BMC/IPMI password |
 | Agent | `TRUENAS_USER_FILE` | Read-capable TrueNAS API user |
 | Agent | `TRUENAS_PASSWORD_FILE` | TrueNAS API password |
 
-The dashboard keeps the UI write token only in `sessionStorage`, so closing the tab clears it. The agent token is never sent to browser JavaScript.
+The agent token is never sent to browser JavaScript.
 
 ## Access settings (core)
 
-Three non-secret environment settings on `truefan-core`, read at start-up (change = recreate the container, no code change):
+There is no write token. The app does not know who a visitor is; it only checks where a request comes from. The real door is the network: on the Fleet NAS the `.ace` front door admits the Trusted network to `fans.nas.ace`, and the Studio's tailnet relay admits the owner's own Tailscale devices.
+
+Two non-secret environment settings on `truefan-core` cover a client that goes to the app's port directly. They are read at start-up (change = recreate the container, no code change). **Until both are set every write answers `403 writes_not_configured`** and the dashboard shows the controls locked; reading still works.
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `TRUEFAN_ALLOWED_SOURCES` | empty (any address) | Comma/space-separated client networks in canonical CIDR form, e.g. `10.37.10.0/24`. Every request (pages, `/status`, writes) from a TCP peer outside them gets `403 source_not_allowed`. Loopback is always admitted for the container healthcheck. `X-Forwarded-For` is never read. A malformed entry, or a non-blank value that lists no network (`","`), stops the core at start-up. |
-| `TRUEFAN_UI_WRITE_TOKEN_REQUIRED` | `true` | `false` lets `POST /api/control`, `/api/profile/<p>` and the compatibility write routes run without the UI token. Honoured only while `TRUEFAN_ALLOWED_SOURCES` is set; with no allowlist the token stays required. With `false`, every allowlist entry must be `/8` or narrower (IPv4) or `/16` or narrower (IPv6); a broader entry such as `0.0.0.0/0` or `::/0` stops the core at start-up. Any value other than true/false stops the core at start-up. |
-| `TRUEFAN_ALLOWED_HOSTS` | empty | Comma/space-separated `Host` header values a token-free write may carry, e.g. `fans.nas.ace, www.fans.nas.ace, 10.37.10.159:30082`: a lower-case name or IPv4 address, optional `:port`. An entry without a port also matches the default ports 80/443; one with a port matches only that port; no wildcards. Write routes with the token off refuse any other `Host` with `403 host_not_allowed`; reads are not checked. `TRUEFAN_UI_WRITE_TOKEN_REQUIRED=false` is honoured only while this list is set too: empty = the token stays required. A malformed entry stops the core at start-up. |
+| `TRUEFAN_ALLOWED_SOURCES` | empty (any address may read, nobody may write) | Comma/space-separated client networks in canonical CIDR form, e.g. `10.37.10.0/24`. Every request (pages, `/status`, writes) from a TCP peer outside them gets `403 source_not_allowed`. Loopback is always admitted for the container healthcheck. `X-Forwarded-For` is never read. Every entry must be `/8` or narrower (IPv4) or `/16` or narrower (IPv6). A broader entry, a malformed entry, or a non-blank value that lists no network (`","`) stops the core at start-up. |
+| `TRUEFAN_ALLOWED_HOSTS` | empty (nobody may write) | Comma/space-separated `Host` header values a write may carry, e.g. `fans.nas.ace, www.fans.nas.ace, 10.37.10.159:30082`: a lower-case name or IPv4 address, optional `:port`. An entry without a port also matches the default ports 80/443; one with a port matches only that port; no wildcards. Write routes refuse any other `Host` with `403 host_not_allowed`; reads are not checked. A malformed entry stops the core at start-up. |
 
-With the token off, a write must also look like it came from the dashboard itself, because any page open in a browser on an allowed address could otherwise post to it:
+A write must also look like it came from the dashboard itself, because any page open in a browser on an allowed address could otherwise post to it:
 
 - `Sec-Fetch-Site: cross-site` → `403 cross_site_request` (`same-origin`, `same-site` and `none` pass);
 - an `Origin` header that is not this request's own `scheme://host` → `403 cross_origin_request` (the scheme may be the one the TLS front door reports in its forwarded-protocol header; the host is never taken from a header other than `Host`);
@@ -67,11 +67,11 @@ With the token off, a write must also look like it came from the dashboard itsel
 
 The `Host` check is the guard against DNS rebinding: a hostile page whose own name is re-pointed at the NAS address is same-origin to the browser, so the `Origin` and `Sec-Fetch-Site` checks pass, but its requests still carry the hostile name in `Host`. The house resolvers do not filter private answers for public names (2026-12-19: AdGuard `.53`, its replicas, the UniFi gateway and NextDNS all return `10.37.10.159` for `10.37.10.159.nip.io`).
 
-A script with neither `Origin` nor `Sec-Fetch-Site` (curl, the Studio watchdog) passes on the source allowlist alone, so send `-H 'Content-Type: application/json'`. With the token on none of this is checked: a cross-site page cannot attach the bearer token.
+A script with neither `Origin` nor `Sec-Fetch-Site` (curl, the Studio watchdog) passes on the source allowlist alone, so send `-H 'Content-Type: application/json'`.
 
 Every response carries the CSP directive `frame-ancestors 'self'` and `X-Frame-Options: SAMEORIGIN`, so no other site can frame the dashboard and trick a click. Nothing embeds the dashboard in a frame today; the setting is fixed.
 
-`/status` reports the effective values under `access` (`write_token_required`, `source_allowlist`); the dashboard hides the token field when the token is not required. The core-to-agent token, the 22–100% bounds, override TTL expiry and the safety locks are unchanged by either setting.
+`/status` reports the effective values under `access` (`writes_enabled`, `source_allowlist`, `host_allowlist`). The core-to-agent token, the 22–100% bounds, override TTL expiry and the safety locks are unchanged by either setting.
 
 The allowlist sees the TCP peer. Behind a reverse proxy that peer is the proxy, so restrict the true client at the proxy as well (on the Fleet NAS the `.ace` front door route carries `allow_sources`), and keep the proxy's own address inside the allowlist.
 
@@ -79,14 +79,15 @@ The allowlist sees the TCP peer. Behind a reverse proxy that peer is the proxy, 
 
 The included [docker-compose.yaml](docker-compose.yaml) maps `30082:5002`, leaves the agent private, drops all Linux capabilities, and uses no host networking, privileged mode, Docker socket, or host `/sys` write mount.
 
-1. Create seven local secret files outside the repository with restrictive permissions. The agent token path is supplied to both services by compose, while the UI token must contain a different value.
-2. Export the two non-secret host values and the seven secret-file paths expected at the bottom of `docker-compose.yaml`:
+1. Create six local secret files outside the repository with restrictive permissions. The agent token path is supplied to both services by compose.
+2. Export the four non-secret values and the six secret-file paths `docker-compose.yaml` expects:
 
    ```sh
    export BMC_HOST=bmc.example.internal
    export TRUENAS_HOST=nas.example.internal
+   export TRUEFAN_ALLOWED_SOURCES=192.0.2.0/24
+   export TRUEFAN_ALLOWED_HOSTS=fans.example.internal,192.0.2.10:30082
    export TRUEFAN_AGENT_SECRET_PATH=/secure/path/agent-token
-   export TRUEFAN_UI_WRITE_TOKEN_PATH=/secure/path/ui-write-token
    export BMC_USER_PATH=/secure/path/bmc-user
    export BMC_PASSWORD_PATH=/secure/path/bmc-pass
    export TRUENAS_USER_PATH=/secure/path/truenas-user
@@ -102,7 +103,7 @@ The included [docker-compose.yaml](docker-compose.yaml) maps `30082:5002`, leave
    docker compose up -d
    ```
 
-5. Open `http://<nas-address>:30082`. Confirm the agent is online, real drive temperatures and every populated fan RPM appear, and the mode/duty read-back is plausible before entering the separate UI token.
+5. Open `http://<nas-address>:30082`. Confirm the agent is online, real drive temperatures and every populated fan RPM appear, and the mode/duty read-back is plausible before using the controls.
 
 The GitHub Actions workflow publishes `linux/amd64` images to `ghcr.io/kyzcreig/truefan` with immutable SHA and branch tags using the repository `GITHUB_TOKEN`.
 
@@ -119,11 +120,11 @@ Monitoring endpoints remain compatible and LAN-readable:
 - `GET /`, `/api`, `/status`, `/sensors`
 - `/status` includes legacy top-level `profile`, `uptime`, `load`, and `pwm`, plus structured `backend`, `safety`, drive, fan, agent, and control fields.
 
-Core mutations use `Authorization: Bearer <UI write token>` (not needed when `TRUEFAN_UI_WRITE_TOKEN_REQUIRED=false`, see Access settings):
+Core mutations need no token. They are refused until both access settings are set, and from outside the allowed sources (see Access settings):
 
 - `POST /api/control` with `{"duty_percent": 50, "ttl_seconds": 300}`
 - `POST /api/profile/<quiet|cooling|emergency>` with `{"ttl_seconds": 300}`
-- Compatibility routes `POST /pwm/<0-255>` and `POST /set/<profile>` pass through the same authorization and safety checks.
+- Compatibility routes `POST /pwm/<0-255>` and `POST /set/<profile>` pass through the same access and safety checks.
 
 Agent `/status`, `/control`, `/set_pwm`, and `/profile/<profile>` require the separate agent token. API failures use `{"ok":false,"error":{"code":"…","message":"…"},"data":null}`.
 

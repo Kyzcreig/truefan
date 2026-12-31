@@ -24,7 +24,7 @@ def test_dashboard_has_required_monitoring_and_percent_controls():
     assert 'id="fan-grid"' in html
     assert 'id="agent-state"' in html
     assert 'id="last-refresh"' in html
-    assert 'id="write-token"' in html
+    assert "token" not in html.lower()
     assert 'id="duty-slider"' in html
     assert 'min="22"' in html and 'max="100"' in html
     assert 'id="ttl-seconds"' in html
@@ -34,13 +34,12 @@ def test_dashboard_has_required_monitoring_and_percent_controls():
     assert 'id="control-result"' in html
 
 
-def test_dashboard_uses_session_only_auth_and_structured_control_apis():
+def test_dashboard_sends_no_token_and_uses_structured_control_apis():
     javascript = read("app/static/js/dashboard.js")
 
-    assert "sessionStorage" in javascript
-    assert "localStorage" not in javascript
-    assert "Authorization" in javascript
-    assert "Bearer" in javascript
+    for gone in ("token", "sessionstorage", "localstorage", "authorization", "bearer"):
+        assert gone not in javascript.lower()
+    assert "access.writes_enabled === false" in javascript
     assert '"/api/control"' in javascript
     assert "/api/profile/" in javascript
     assert "requested_duty" in javascript

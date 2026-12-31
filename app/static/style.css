@@ -248,22 +248,15 @@ h2 { margin: 0; font-size: 1.05rem; letter-spacing: -0.02em; }
 .controls { margin-top: 14px; }
 .lock-badge[data-locked="false"] { border-color: rgba(77, 226, 162, 0.24); color: var(--green); }
 .lock-badge[data-locked="true"] { border-color: rgba(255, 101, 119, 0.28); color: #ff9aa6; }
-.auth-row { margin-bottom: 18px; }
-.auth-row > label,
 .slider-heading label,
 .control-actions label { color: #c8d1dd; font-size: 0.78rem; font-weight: 650; }
-.auth-row > label span { color: var(--muted); font-weight: 450; }
-.token-field { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; margin-top: 7px; }
-input[type="password"],
 select { width: 100%; min-width: 0; border: 1px solid var(--line); border-radius: 10px; outline: none; background: rgba(5, 8, 13, 0.52); color: var(--text); padding: 10px 12px; }
-input[type="password"]:focus,
 select:focus { border-color: rgba(72, 215, 231, 0.52); box-shadow: 0 0 0 3px rgba(72, 215, 231, 0.07); }
 .button,
 .profile-button { border: 1px solid var(--line); border-radius: 10px; cursor: pointer; transition: transform 150ms ease, border-color 150ms ease, background 150ms ease; }
 .button { padding: 10px 15px; font-size: 0.78rem; font-weight: 700; }
 .button:hover:not(:disabled),
 .profile-button:hover:not(:disabled) { transform: translateY(-1px); border-color: rgba(72, 215, 231, 0.45); }
-.button.secondary { background: rgba(255, 255, 255, 0.045); }
 .button.primary { border-color: rgba(72, 215, 231, 0.25); background: linear-gradient(135deg, #197989, #266a88); }
 .button:disabled,
 .profile-button:disabled,
@@ -330,7 +323,6 @@ footer { justify-content: space-between; gap: 20px; padding: 20px 4px 0; color: 
   .drive-grid,
   .fan-grid { grid-template-columns: minmax(0, 1fr); }
   .profile-row { grid-template-columns: minmax(0, 1fr); }
-  .token-field { grid-template-columns: minmax(0, 1fr); }
   .control-actions { display: grid; grid-template-columns: minmax(0, 1fr); align-items: stretch; }
   .control-actions select { width: 100%; }
   .controls-heading { align-items: flex-start; flex-direction: column; }

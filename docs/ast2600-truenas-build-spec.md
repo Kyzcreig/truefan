@@ -37,7 +37,7 @@ One image, two services selected by `TRUEFAN_COMPONENT`:
    - Public monitoring dashboard.
    - Calls the agent over the private compose network using configurable `CONTROL_AGENT_URL`.
    - Reads the agent token from `CONTROL_AGENT_TOKEN_FILE`.
-   - Verifies browser write authorization using a separate `TRUEFAN_UI_WRITE_TOKEN_FILE`.
+   - Has no browser write token (owner's order 2026-12-31): writes are limited by `TRUEFAN_ALLOWED_SOURCES` and `TRUEFAN_ALLOWED_HOSTS`, see README "Access settings".
 
 2. `truefan-control`
    - Uvicorn/FastAPI on `0.0.0.0:5088`, not host-published.
@@ -53,7 +53,6 @@ Supported `*_FILE` variables:
 
 - `TRUEFAN_AGENT_SECRET_FILE`
 - `CONTROL_AGENT_TOKEN_FILE`
-- `TRUEFAN_UI_WRITE_TOKEN_FILE`
 - `BMC_USER_FILE`
 - `BMC_PASSWORD_FILE`
 - `TRUENAS_USER_FILE`
@@ -145,9 +144,8 @@ The external Mac Studio watchdog remains enabled and may overwrite app settings.
 ## Core API and browser auth
 
 - Monitoring routes remain unauthenticated on the LAN.
-- Browser mutations require `Authorization: Bearer <UI write token>`.
-- The UI asks for the control token and stores it in `sessionStorage` only; never render it into HTML or persist it server-side beyond the mounted secret.
-- The core validates the UI token with constant-time comparison, then calls the agent using its separate agent token.
+- Browser mutations need no token; they are refused until both allowlists are set, and must be same-origin JSON.
+- The core calls the agent using the agent token, which never reaches the browser.
 - Add `POST /api/control` body `{duty_percent, ttl_seconds}`.
 - Add `POST /api/profile/<quiet|cooling|emergency>` body `{ttl_seconds}`.
 - Existing `/pwm/<value>` remains compatible by converting 0-255 to percent, but is subject to the same safety/auth checks.
@@ -169,7 +167,7 @@ Display:
 - Profiles and 22-100% slider with TTL selection.
 - Controls visibly lock with the server-provided safety reason.
 - Control actions show requested versus effective duty and read-back result.
-- Monitoring continues when mutation auth is absent.
+- Monitoring continues when writes are not configured.
 - No horizontal overflow at 390 CSS pixels.
 
 ## Container/image contract
@@ -200,7 +198,7 @@ Required coverage:
 9. Manual TTL bounds, persistence round-trip, and expired-override restart behavior.
 10. Low-duty request while hot returns 409 and performs no low-duty write.
 11. Agent token required on status/control endpoints.
-12. Core UI token is distinct from agent token and required for mutations.
+12. Mutations need no token; they are refused from outside the allowed sources and until both allowlists are set.
 13. Monitoring degrades honestly if agent is unavailable.
 14. `/status` backward-compatible top-level fields plus new structured fields.
 15. Static/UI contract checks for percent labels, watchdog badge, controls, and mobile viewport.
